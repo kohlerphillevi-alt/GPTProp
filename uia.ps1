@@ -344,7 +344,24 @@ function Get-DiscordWindow {
 }
 function Chat-Name([string]$s) { (($s.Trim() -replace '^(?i)(nachricht\s+an\s+|message\s+(?=[@#]))', '') -replace '^[@#]\s*', '').Trim() }
 function Find-MessageField($w) { Find-All $w.el | Where-Object { -not $_.Cached.IsOffscreen -and (CT $_) -eq 'Edit' -and $_.Cached.Name -match '^(?i)\s*(nachricht an |message [@#])' } | Select-Object -First 1 }
-function Send-Discord([string]$to, [string]$text) {
+# Datei über die Zwischenablage anhängen und prüfen, dass Discord sie anzeigt
+# Discord nennt in der Vorschau keinen Dateinamen – jeder angehängte Entwurf hat aber einen "Anhang entfernen"-Knopf
+function Count-Attachments($w) { @(Find-All $w.el | Where-Object { -not $_.Cached.IsOffscreen -and (CT $_) -eq 'Button' -and $_.Cached.Name -match '^(?i)\s*(anhang entfernen|remove attachment)\s*$' }).Count }
+function Attach-File($w, [IntPtr]$h, $field, [string]$file) {
+  $leaf = [IO.Path]::GetFileName($file)
+  if ((Count-Attachments $w) -gt 0) { Fail 'Im Eingabefeld hängt schon eine Datei – nichts gesendet, damit sie nicht mitgeschickt wird.' }
+  Set-ElementFocus $field ([string]$field.Current.Name)
+  Assert-Front $h
+  $old = $null; try { $old = [System.Windows.Forms.Clipboard]::GetText() } catch {}
+  $list = New-Object System.Collections.Specialized.StringCollection; [void]$list.Add($file)
+  [System.Windows.Forms.Clipboard]::SetFileDropList($list)
+  [System.Windows.Forms.SendKeys]::SendWait('^v')
+  $ok = $false
+  for ($i = 0; $i -lt 16 -and -not $ok; $i++) { Start-Sleep -Milliseconds 300; $ok = (Count-Attachments $w) -eq 1 }
+  try { if ($old) { [System.Windows.Forms.Clipboard]::SetText($old) } else { [System.Windows.Forms.Clipboard]::Clear() } } catch {}
+  if (-not $ok) { Fail ("Discord zeigt den Anhang '" + $leaf + "' nicht an – nichts abgeschickt. Bitte im Discord-Eingabefeld nachsehen.") }
+}
+function Send-Discord([string]$to, [string]$text, [string]$file) {
   $w = Get-DiscordWindow
   if (-not $w) { Fail 'Discord ist nicht offen. Erst app_launch "Discord" und dann noch einmal discord_message.' }
   $h = [IntPtr]$w.el.Current.NativeWindowHandle
@@ -375,9 +392,16 @@ function Send-Discord([string]$to, [string]$text) {
       Fail ("Chat '" + $to + "' nicht gefunden – nichts gesendet. Nach dem genauen Discord-Namen fragen.")
     }
     $script:chat = $open
-    Paste-Into $h $field $text $true $true
+    if ($file) {
+      Attach-File $w $h $field $file
+      $field = Find-MessageField $w
+      if (-not $field -or (Chat-Name $field.Current.Name).ToLower() -ne $want) { Fail 'Der Chat hat sich geändert – nichts abgeschickt.' }
+    }
+    if ($text) { Paste-Into $h $field $text $true (-not $file) }
+    else { Assert-Front $h; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 800; $script:sent = $true; $script:verified = $true }
   }
   $res = @{ ok = $true; sent = $script:sent; to = $script:chat; typed_chars = $text.Length; verified = $script:verified }
+  if ($file) { $res.attachment = [IO.Path]::GetFileName($file); $res.hint = 'Anhang abgeschickt; das Hochladen kann noch ein paar Sekunden dauern.' }
   if (-not $script:sent) { $res.ok = $false; $res.error = 'Text steht im Feld, wurde aber offenbar nicht abgeschickt.' }
   Out-Json $res
 }
@@ -416,10 +440,12 @@ function Invoke-Action([string]$act) {
     'discord_message' {
       $to = ([string]$A.to).Trim(); $text = [string]$A.text
       if (-not (Chat-Name $to)) { Fail 'Kein Empfänger angegeben.' }
-      if (-not $text.Trim()) { Fail 'Keine Nachricht angegeben.' }
+      $file = [string]$A.file
+      if (-not $text.Trim() -and -not $file) { Fail 'Keine Nachricht angegeben.' }
+      if ($file -and -not (Test-Path -LiteralPath $file -PathType Leaf)) { Fail ('Datei nicht gefunden: ' + $file) }
       if ($text.Length -gt 2000) { Fail 'Die Nachricht ist länger als 2000 Zeichen.' }
       if (-not ($A.allow_keys -or $A.allow_takeover)) { Fail 'Für Discord muss in GPTProp unter Einstellungen das kurze Tippen mit Fokus eingeschaltet sein.' }
-      Send-Discord $to $text
+      Send-Discord $to $text $file
     }
     'snapshot' {
       Resolve-ViewQuery

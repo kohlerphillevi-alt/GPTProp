@@ -20,7 +20,8 @@ Unter **[Releases](../../releases/latest)** gibt es zwei Varianten:
 - **KI-Chat mit Gemini (gratis):** Eigener API-Key in den Einstellungen. GPTProp wählt automatisch das schnellste verfügbare Gratis-Modell (Flash-Lite) und weicht bei Limits/Ausfällen selbstständig auf andere Modelle aus.
 - **PC-Zugriff:** PowerShell-Befehle, Dateien lesen/schreiben/auflisten, Papierkorb, Programme/Ordner/Webseiten öffnen, Zwischenablage, Systeminfos, Herunterfahren/Neustart.
 - **Jede App bedienen:** Über Windows UI Automation liest GPTProp Knöpfe & Felder von Fenstern und kann klicken und tippen – z. B. *„Starte Minecraft im NoRisk Launcher“*.
-- **Discord-Nachrichten:** GPTProp öffnet den Chat selbst, prüft den Namen und sendet erst dann.
+- **Code-Modus:** Projektordner über das Ordner-Symbol wählen. GPTProp liest und durchsucht den Code, ändert Dateien gezielt, führt Befehle im Ordner aus und nimmt dafür das stärkere Flash-Modell. Änderungen im Ordner lassen sich mit **„Rückgängig“** zurücksetzen.
+- **Discord-Nachrichten:** GPTProp öffnet den Chat selbst, prüft den Namen und sendet erst dann. Dateien und Ordner (als ZIP, bis 10 MB) werden als Anhang verschickt, immer mit Rückfrage.
 - **Läuft im Hintergrund:** Klicken und Tippen ohne deinen Mauszeiger. Nur Discord und Browser brauchen beim Tippen kurz den Fokus (abschaltbar).
 - **Spotify:** Play/Pause/Weiter/Zurück/Lautstärke/„Was läuft?“ sofort; Songs per Name abspielen mit optionalem kostenlosem Spotify-Developer-Zugang.
 - **Sprachsteuerung „Hey Prop“:** Aktivierungswort wird offline von Windows erkannt, der Befehl per Gemini transkribiert, Antworten werden vorgelesen (Stimme & Tempo einstellbar).

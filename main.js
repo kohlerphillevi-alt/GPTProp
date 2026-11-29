@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, shell, Tray, Menu, nativeImage, ipcMain, safeStorage, clipboard, session } = require('electron');
+const { app, BrowserWindow, globalShortcut, shell, Tray, Menu, nativeImage, ipcMain, safeStorage, clipboard, session, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -164,7 +164,13 @@ function parseRetry(j) {
   return s && isFinite(s) ? Math.min(Math.max(s, 5), 3600) * 1000 : 60000;
 }
 
-async function generate(body) {
+function codeRank(name) {
+  const id = name.replace(/^models\//, '');
+  const kind = /lite/.test(id) ? 2 : /flash/.test(id) ? 3 : 1;
+  return kind * 1000 - (/preview|exp/.test(id) ? 500 : 0) + parseFloat((id.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0') * 10;
+}
+async function generate(body, opts = {}) {
+  const code = !!opts.code;
   const key = getKey();
   if (!key) return { ok: false, code: 'NO_KEY', error: 'Kein Gemini-API-Key hinterlegt. Öffne die Einstellungen (Zahnrad oben rechts).' };
 
@@ -181,8 +187,15 @@ async function generate(body) {
   const dead = settings.deadModels || {};
   const alive = ranked.filter((m) => !((dead[m] || 0) > Date.now()));
   if (alive.length) ranked = alive;
+  // Code: bestes Flash zuerst, aber gleich danach Flash-Lite – ist Flash überlastet, geht es sofort weiter
+  if (code) {
+    const sorted = ranked.slice().sort((a, b) => codeRank(b) - codeRank(a));
+    const lite = sorted.filter((m) => /lite/.test(m)), strong = sorted.filter((m) => !/lite/.test(m));
+    ranked = [];
+    while (strong.length || lite.length) { if (strong.length) ranked.push(strong.shift()); if (lite.length) ranked.push(lite.shift()); }
+  }
   // Fest gewähltes Modell zuerst; bei "Automatisch" das zuletzt funktionierende zuerst (spart Fehlversuche)
-  const first = settings.model && settings.model !== 'auto' ? settings.model : (lastModel && ranked.includes(lastModel) && /lite/.test(lastModel) ? lastModel : '');
+  const first = settings.model && settings.model !== 'auto' ? settings.model : (!code && lastModel && ranked.includes(lastModel) && /lite/.test(lastModel) ? lastModel : '');
   let order = first ? [first, ...ranked.filter((m) => m !== first)] : ranked;
   const now = Date.now();
   const ready = order.filter((m) => (cooldown.get(m) || 0) <= now);
@@ -192,7 +205,7 @@ async function generate(body) {
   order = order.slice(0, 6);
   log('Anfrage, Reihenfolge:', order.map((m) => m.replace(/^models\//, '')).join(' > '), '| Auth:', authMode.get(key) || defaultMode(key));
 
-  const deadline = Date.now() + 90000; // nie länger als 90 s insgesamt
+  const deadline = Date.now() + (code ? 120000 : 90000); // Obergrenze insgesamt
   let lastErr = 'Unbekannter Fehler';
   const media = JSON.stringify(body || {}).includes('"inlineData"');
   for (let i = 0; i < order.length; i++) {
@@ -208,7 +221,7 @@ async function generate(body) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: bodyFor(model, body),
-        signal: AbortSignal.timeout(Math.min(media || i >= 2 ? 30000 : 18000, left)) // hängt ein Modell, schnell zum nächsten
+        signal: AbortSignal.timeout(Math.min(code ? (i === 0 ? 25000 : 40000) : media || i >= 2 ? 30000 : 18000, left)) // hängt ein Modell, schnell zum nächsten
       });
       j = await r.json().catch(() => ({}));
     } catch (e) {
@@ -237,11 +250,144 @@ async function generate(body) {
       cooldown.set(model, Date.now() + 6 * 3600e3);
       if (r.status === 404) { settings.deadModels = { ...(settings.deadModels || {}), [model]: Date.now() + 7 * 86400e3 }; saveSettings(); }
     }
-    else if (r.status >= 500) cooldown.set(model, Date.now() + 30000);
+    else if (r.status >= 500) cooldown.set(model, Date.now() + (code ? 120000 : 30000)); // überlastet
     // 400 (z. B. Modell unterstützt etwas nicht): ohne Sperre nächstes Modell probieren
   }
   return { ok: false, code: 'ALL_FAILED', error: 'Kein Gemini-Modell ist gerade verfügbar. Letzter Fehler – ' + lastErr };
 }
+
+/* ======================= Code-Modus (Projektordner) ======================= */
+// Den Ordner wählt nur der Nutzer über das Windows-Fenster – nie die KI
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', '.next', 'target', 'bin', 'obj', 'venv', '.venv', '__pycache__', '.idea', '.vs', '.gradle', 'coverage']);
+const UNDO_FILE = () => path.join(app.getPath('userData'), 'code-undo.json');
+const BLOCKED_HINT = ' – Falls Windows das blockiert: Der „Überwachte Ordnerzugriff“ muss GPTProp erlauben (Windows-Sicherheit → Ransomware-Schutz). Nicht auf anderem Weg versuchen, sondern dem Nutzer das sagen.';
+function workspace() { const w = settings.workspace; try { return w && fs.statSync(w).isDirectory() ? w : ''; } catch { return ''; } }
+function folderProblem(dir) {
+  const d = path.resolve(dir).toLowerCase(), home = os.homedir().toLowerCase();
+  const within = (a, b) => a === b || a.startsWith(b.replace(/\\+$/, '') + path.sep);
+  if (path.parse(d).root === d) return 'Ein ganzes Laufwerk geht nicht. Wähle den Ordner deines Projekts.';
+  if (within(home, d)) return 'Dein ganzer Benutzerordner ist zu groß. Wähle den Ordner deines Projekts.';
+  for (const v of ['SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData', 'APPDATA', 'LOCALAPPDATA']) {
+    const s = String(process.env[v] || '').toLowerCase();
+    if (s && within(d, s) && !(v === 'LOCALAPPDATA' && within(d, os.tmpdir().toLowerCase()))) return 'Systemordner und Programmdaten können nicht als Projektordner gewählt werden.';
+  }
+  return '';
+}
+// Liegt die Datei wirklich im Projektordner? (auch Verknüpfungen werden aufgelöst)
+function inWorkspace(file) {
+  const w = workspace();
+  if (!w) return false;
+  const real = (p) => { let cur = path.resolve(p); const rest = []; while (!fs.existsSync(cur) && path.dirname(cur) !== cur) { rest.unshift(path.basename(cur)); cur = path.dirname(cur); } try { cur = fs.realpathSync(cur); } catch { /* egal */ } return path.join(cur, ...rest); };
+  const r = path.relative(real(w), real(file));
+  return !!r && r !== '..' && !r.startsWith('..' + path.sep) && !path.isAbsolute(r);
+}
+let batch = 0;
+function loadUndo() { try { const u = JSON.parse(fs.readFileSync(UNDO_FILE(), 'utf8')); return Array.isArray(u) ? u : []; } catch { return []; } }
+const hash = (buf) => require('crypto').createHash('sha1').update(buf).digest('hex');
+// Datei schreiben und den alten Stand für „Rückgängig“ merken
+async function writeKeep(f, data) {
+  let before = null;
+  try { before = await fs.promises.readFile(f); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  try {
+    await fs.promises.mkdir(path.dirname(f), { recursive: true });
+    await fs.promises.writeFile(f, data, 'utf8');
+  } catch (e) { throw new Error(e.message + BLOCKED_HINT); }
+  if (before && before.length > 2 * 1024 * 1024) return false;
+  const list = loadUndo();
+  list.push({ batch, file: f, before: before ? before.toString('base64') : null, after: hash(await fs.promises.readFile(f)) });
+  try { fs.writeFileSync(UNDO_FILE(), JSON.stringify(list.slice(-60)), 'utf8'); } catch { return false; }
+  return true;
+}
+function undoChanges(id) {
+  let list = loadUndo();
+  const target = id || (list.length ? list[list.length - 1].batch : 0);
+  const mine = list.filter((x) => x.batch === target);
+  if (!mine.length) return { error: 'Es gibt nichts rückgängig zu machen.' };
+  const restored = [], skipped = [];
+  for (const x of mine.slice().reverse()) {
+    try {
+      const now = fs.existsSync(x.file) ? hash(fs.readFileSync(x.file)) : '';
+      // Seitdem von Hand geändert? Dann nicht überschreiben.
+      if (now !== x.after) { skipped.push(x.file); continue; }
+      if (x.before === null) fs.unlinkSync(x.file); else fs.writeFileSync(x.file, Buffer.from(x.before, 'base64'));
+      restored.push(x.file);
+      list = list.filter((y) => y !== x);
+    } catch { skipped.push(x.file); }
+  }
+  try { fs.writeFileSync(UNDO_FILE(), JSON.stringify(list), 'utf8'); } catch { /* egal */ }
+  return { ok: restored.length > 0, restored: [...new Set(restored)], skipped: [...new Set(skipped)], error: restored.length ? undefined : 'Nicht zurückgesetzt: Die Dateien wurden seitdem verändert.' };
+}
+async function walk(root, visit, max = 6000) {
+  const queue = [root];
+  let seen = 0;
+  while (queue.length) {
+    const dir = queue.shift();
+    let entries = [];
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (++seen > max) return false;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { if (SKIP_DIRS.has(e.name.toLowerCase())) continue; queue.push(full); }
+      if ((e.isDirectory() || e.isFile()) && visit(full, e.isDirectory()) === false) return false;
+    }
+  }
+  return true;
+}
+const codeRoot = (p) => (p || workspace() ? expandPath(p) : '');
+const codeTools = {
+  async code_tree({ path: p }) {
+    const root = codeRoot(p);
+    if (!root || !fs.existsSync(root)) return { error: 'Kein Projektordner gewählt.' };
+    const files = [];
+    const complete = await walk(root, (f, isDir) => { files.push(path.relative(root, f) + (isDir ? path.sep : '')); return files.length < 400; });
+    return { root, files: files.sort(), truncated: !complete, hinweis: 'Ordner wie node_modules, .git und dist sind ausgeblendet.' };
+  },
+  async code_search({ query, path: p }) {
+    const root = codeRoot(p), q = String(query || '').toLowerCase();
+    if (!root || !fs.existsSync(root)) return { error: 'Kein Projektordner gewählt.' };
+    if (!q) return { error: 'Kein Suchtext.' };
+    const files = [];
+    await walk(root, (f, isDir) => { if (!isDir) files.push(f); });
+    const matches = [];
+    for (const f of files) {
+      if (matches.length >= 80) break;
+      try {
+        if ((await fs.promises.stat(f)).size > 1024 * 1024) continue;
+        const buf = await fs.promises.readFile(f);
+        if (buf.subarray(0, 4000).includes(0)) continue;
+        const lines = buf.toString('utf8').split('\n');
+        for (let i = 0; i < lines.length && matches.length < 80; i++) if (lines[i].toLowerCase().includes(q)) matches.push(`${path.relative(root, f)}:${i + 1}: ${lines[i].trim().slice(0, 200)}`);
+      } catch { /* nicht lesbar */ }
+    }
+    return { root, matches, truncated: matches.length >= 80 };
+  },
+  async code_edit({ path: p, old_text, new_text, replace_all }) {
+    const f = expandPath(p);
+    if (!fs.existsSync(f)) return { error: 'Nicht gefunden: ' + f };
+    if ((await fs.promises.stat(f)).size > 2 * 1024 * 1024) return { error: 'Datei zu groß zum Bearbeiten.' };
+    const src = await fs.promises.readFile(f, 'utf8');
+    const eol = (s) => (src.includes('\r\n') ? String(s ?? '').replace(/\r?\n/g, '\r\n') : String(s ?? '').replace(/\r\n/g, '\n'));
+    const from = eol(old_text), to = eol(new_text);
+    if (!from) return { error: 'old_text fehlt.' };
+    const count = src.split(from).length - 1;
+    if (!count) return { error: 'old_text kommt so nicht in der Datei vor. Lies die Stelle mit read_file neu und übernimm sie zeichengenau.' };
+    if (count > 1 && !replace_all) return { error: `old_text kommt ${count}-mal vor. Nimm mehr umliegende Zeilen dazu oder setze replace_all.` };
+    const undo = await writeKeep(f, replace_all ? src.split(from).join(to) : src.replace(from, () => to));
+    return { ok: true, path: f, replaced: replace_all ? count : 1, undo };
+  },
+  async code_undo() { return undoChanges(0); }
+};
+ipcMain.handle('code:begin', () => { batch = Date.now(); return batch; });
+ipcMain.handle('code:undo', (e, id) => undoChanges(Number(id) || 0));
+ipcMain.handle('workspace:pick', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Projektordner wählen', buttonLabel: 'Diesen Ordner wählen', defaultPath: workspace() || app.getPath('documents'), properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return publicSettings();
+  const problem = folderProblem(r.filePaths[0]);
+  if (problem) return { ...publicSettings(), workspaceError: problem };
+  settings.workspace = r.filePaths[0]; saveSettings();
+  return publicSettings();
+});
+ipcMain.handle('workspace:clear', () => { delete settings.workspace; saveSettings(); return publicSettings(); });
 
 /* ======================= PC-Werkzeuge ======================= */
 function expandPath(p) {
@@ -249,8 +395,9 @@ function expandPath(p) {
   s = s.replace(/%([^%]+)%/g, (m, v) => process.env[v] ?? m);
   s = s.replace(/\$env:(\w+)/gi, (m, v) => process.env[v] ?? m);
   if (s === '~' || s.startsWith('~/') || s.startsWith('~\\')) s = path.join(os.homedir(), s.slice(1));
-  if (!s) s = os.homedir();
-  return path.isAbsolute(s) ? path.normalize(s) : path.join(os.homedir(), s);
+  const base = workspace() || os.homedir(); // relative Pfade beziehen sich auf den Projektordner
+  if (!s || s === '.') return base;
+  return path.isAbsolute(s) ? path.normalize(s) : path.join(base, s);
 }
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + `\n… [${s.length - n} Zeichen abgeschnitten]` : s);
 
@@ -258,7 +405,7 @@ function runPowerShell(command, cwd, timeoutSec, maxOut = 8000) {
   return new Promise((resolve) => {
     const prefix = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=[Text.Encoding]::UTF8;";
     const encoded = Buffer.from(prefix + String(command), 'utf16le').toString('base64');
-    let dir = cwd ? expandPath(cwd) : os.homedir();
+    let dir = cwd ? expandPath(cwd) : workspace() || os.homedir();
     if (!fs.existsSync(dir)) dir = os.homedir();
     const t = Math.min(Math.max(Number(timeoutSec) || 60, 1), 600);
     let out = '', err = '', done = false;
@@ -520,9 +667,47 @@ async function uia(action, args = {}) {
   return run;
 }
 
+// Manche Modelle schreiben Zeilenumbrüche als zwei Zeichen "\n" – dann umwandeln
+function messageText(t) { const s = String(t ?? ''); return !s.includes('\n') && /\\n\\n/.test(s) ? s.replace(/(?:\\r)?\\n/g, '\n') : s; }
+// Zugangsdaten werden nie verschickt
+const SECRET_FILE = /(^|[\\/])(\.env[^\\/]*|id_rsa[^\\/]*|[^\\/]*\.(pem|key|pfx|p12|kdbx))$|[\\/][^\\/]*Lizenz-PRIVAT([\\/]|$)/i;
+const MAX_ATTACH = 10 * 1024 * 1024; // Discord ohne Nitro
+function attachmentProblem(f) {
+  if (!fs.existsSync(f)) return 'Nicht gefunden: ' + f;
+  const own = path.relative(app.getPath('userData'), f);
+  if (SECRET_FILE.test(f) || (!own.startsWith('..') && !path.isAbsolute(own))) return 'Diese Datei enthält möglicherweise Zugangsdaten und wird nicht verschickt.';
+  if (fs.statSync(f).isDirectory()) return folderProblem(f);
+  return fs.statSync(f).size > MAX_ATTACH ? 'Die Datei ist größer als 10 MB.' : '';
+}
+// Datei direkt, Ordner als ZIP (ohne node_modules, .git und Zugangsdaten)
+async function prepareAttachment(p) {
+  const f = expandPath(p);
+  const problem = attachmentProblem(f);
+  if (problem) return { error: problem };
+  if (!fs.statSync(f).isDirectory()) return { file: f };
+  const name = path.basename(f).replace(/[^\w.-]+/g, '_') || 'Ordner';
+  const base = path.join(os.tmpdir(), 'gptprop-senden'), stage = path.join(base, 'inhalt', name), zip = path.join(base, name + '.zip');
+  await fs.promises.rm(base, { recursive: true, force: true });
+  let total = 0;
+  await fs.promises.cp(f, stage, { recursive: true, filter: (src) => {
+    if (/[\\/](node_modules|\.git)$/i.test(src) || SECRET_FILE.test(src)) return false;
+    try { const st = fs.statSync(src); if (st.isFile()) total += st.size; } catch { return false; }
+    return total <= 100 * 1024 * 1024;
+  } });
+  if (total > 100 * 1024 * 1024) return { error: 'Der Ordner ist zu groß zum Verschicken.' };
+  const q = (s) => "'" + s.replace(/'/g, "''") + "'";
+  const r = await runPowerShell(`Compress-Archive -LiteralPath ${q(stage)} -DestinationPath ${q(zip)} -Force`, base, 90);
+  if (r.exit_code !== 0 || !fs.existsSync(zip)) return { error: 'ZIP konnte nicht erstellt werden: ' + (r.stderr || r.error || '') };
+  if (fs.statSync(zip).size > MAX_ATTACH) return { error: 'Die ZIP-Datei ist größer als 10 MB.' };
+  return { file: zip };
+}
 const TOOLS = {
   async app_launch({ name }) { return uia('launch', { name }); },
-  async discord_message(a) { return uia('discord_message', { to: a.to, text: a.text, wait_seconds: 10 }); },
+  async discord_message(a) {
+    let file = '';
+    if (a.file) { const p = await prepareAttachment(a.file); if (p.error) return p; file = p.file; }
+    return uia('discord_message', { to: a.to, text: messageText(a.text), file, wait_seconds: 10 });
+  },
   async ui_windows() { return uia('windows', {}); },
   async ui_snapshot(a) { return uia('snapshot', { window: a.window, filter: a.filter, wait_seconds: a.wait_seconds ?? 8 }); },
   async ui_click(a) { return uia('click', { window: a.window, name: a.name, type: a.type, index: a.index, mouse: a.mouse, right: a.right, double: a.double, wait_seconds: a.wait_seconds ?? 8 }); },
@@ -546,21 +731,25 @@ const TOOLS = {
     if (!command) return { error: 'Kein Befehl angegeben.' };
     return runPowerShell(command, cwd, timeout_seconds);
   },
-  async read_file({ path: p, max_chars }) {
+  ...codeTools,
+  async read_file({ path: p, max_chars, start_line, end_line }) {
     const f = expandPath(p);
     const st = await fs.promises.stat(f);
     if (st.isDirectory()) return { error: 'Das ist ein Ordner. Nutze list_directory.' };
     if (st.size > 20 * 1024 * 1024) return { error: `Datei zu groß (${st.size} Bytes).` };
     const buf = await fs.promises.readFile(f);
     if (buf.subarray(0, 8000).includes(0)) return { path: f, size: st.size, error: 'Binärdatei – Inhalt kann nicht als Text gelesen werden.' };
-    return { path: f, size: st.size, content: clip(buf.toString('utf8'), Math.min(Number(max_chars) || 30000, 100000)) };
+    let text = buf.toString('utf8');
+    const lines = text.split('\n').length;
+    if (start_line || end_line) text = text.split('\n').slice(Math.max(0, (Number(start_line) || 1) - 1), Number(end_line) || undefined).join('\n');
+    return { path: f, size: st.size, lines, content: clip(text, Math.min(Number(max_chars) || 30000, 100000)) };
   },
   async write_file({ path: p, content, append }) {
     const f = expandPath(p);
-    await fs.promises.mkdir(path.dirname(f), { recursive: true });
-    if (append) await fs.promises.appendFile(f, String(content ?? ''), 'utf8');
-    else await fs.promises.writeFile(f, String(content ?? ''), 'utf8');
-    return { ok: true, path: f };
+    let text = String(content ?? '');
+    if (append) { try { text = (await fs.promises.readFile(f, 'utf8')) + text; } catch (e) { if (e.code !== 'ENOENT') throw e; } }
+    const undo = await writeKeep(f, text);
+    return { ok: true, path: f, undo };
   },
   async list_directory({ path: p }) {
     const d = expandPath(p);
@@ -622,7 +811,7 @@ let sentLog = [];
 // Ist das ein Absenden in einer Chat-/Mail-App? Liefert { target, text, count }
 function sendInfo(name, a) {
   const win = String(a.window || '');
-  if (name === 'discord_message') return { target: `Discord: ${String(a.to || '?')}`, text: String(a.text || ''), count: 1 };
+  if (name === 'discord_message') return { target: `Discord: ${String(a.to || '?')}`, text: [a.file ? `[Anhang: ${a.file}]` : '', messageText(a.text)].filter(Boolean).join('\n'), count: 1 };
   if (name === 'ui_type') {
     if (a.press_enter && (!win || CHAT_APPS.test(win))) return { target: win || 'dem aktiven Fenster', text: String(a.text || ''), count: 1 };
     return null;
@@ -661,16 +850,23 @@ const forgetSend = (entry) => { if (entry) sentLog = sentLog.filter((x) => x !==
 // Muss vorher nachgefragt werden?
 function confirmFor(name, a) {
   const s = sendInfo(name, a);
+  // Anhänge werden immer vorher gezeigt, auch wenn die Nachrichten-Vorschau aus ist
+  if (s && name === 'discord_message' && a.file) {
+    const f = expandPath(a.file);
+    return { title: `Datei an ${s.target} senden?`, body: [fs.existsSync(f) && fs.statSync(f).isDirectory() ? `Ordner (als ZIP): ${f}` : `Datei: ${f}`, messageText(a.text)].filter(Boolean).join('\n\n'), yes: 'Senden' };
+  }
   if (s && settings.confirmMessages !== false) return { title: `Nachricht an ${s.target} absenden?`, body: s.text || '(der Text, der gerade im Eingabefeld steht)', yes: 'Senden' };
   if (settings.confirmRisky === false) return null;
   if (name === 'delete_item') return { title: 'Wirklich in den Papierkorb verschieben?', body: String(a.path || ''), yes: 'Verschieben' };
   if (name === 'run_command' && RISKY_CMD.some((re) => re.test(String(a.command || '')))) return { title: 'Dieser Befehl kann etwas löschen oder am System ändern', body: String(a.command || ''), yes: 'Ausführen' };
-  if (name === 'write_file' && !a.append) { try { const f = expandPath(a.path); if (fs.existsSync(f)) return { title: 'Vorhandene Datei überschreiben?', body: f, yes: 'Überschreiben' }; } catch { /* egal */ } }
+  if (name === 'write_file' && !a.append) { try { const f = expandPath(a.path); if (fs.existsSync(f) && !inWorkspace(f)) return { title: 'Vorhandene Datei überschreiben?', body: f, yes: 'Überschreiben' }; } catch { /* egal */ } }
+  // Im selbst gewählten Projektordner ohne Rückfrage (mit „Rückgängig“), außerhalb nachfragen
+  if (name === 'code_edit') { try { const f = expandPath(a.path); if (!inWorkspace(f)) return { title: 'Datei außerhalb des Projektordners ändern?', body: f, yes: 'Ändern' }; } catch { /* egal */ } }
   return null;
 }
 ipcMain.handle('tool:check', (e, name, a) => {
   a = a && typeof a === 'object' ? a : {};
-  const block = spamBlock(name, a);
+  const block = spamBlock(name, a) || (name === 'discord_message' && a.file ? attachmentProblem(expandPath(a.file)) : '');
   return block ? { block } : { confirm: confirmFor(name, a) };
 });
 
@@ -679,7 +875,7 @@ function publicSettings() {
   const key = getKey();
   return {
     hasKey: !!key, keyMasked: mask(key), model: settings.model || 'auto', confirmActions: settings.confirmActions !== false,
-    autostart: app.getLoginItemSettings().openAtLogin, version: app.getVersion(), logFile: LOG_FILE(),
+    workspace: workspace(), autostart: app.getLoginItemSettings().openAtLogin, version: app.getVersion(), logFile: LOG_FILE(),
     hasSpotify: !!(spotifyCreds().id && spotifyCreds().secret), spotifyIdMasked: mask(spotifyCreds().id),
     confirmRisky: settings.confirmRisky !== false, confirmMessages: settings.confirmMessages !== false, takeover: settings.takeover === true, focusTyping: settings.focusTyping !== false, autoUpdate: settings.autoUpdate !== false, update: updState,
     hotkeyOpen: hk('hotkeyOpen'), hotkeyVoice: hk('hotkeyVoice'), hotkeyStatus: { ...hotkeyStatus }, hotkeyDefaults: HOTKEY_DEFAULTS,
@@ -751,8 +947,8 @@ ipcMain.handle('gemini:models', async (e, force) => {
   try { const list = await fetchModels(k, !!force); return { ok: true, models: list.map((m) => ({ name: m.name, label: m.label })) }; }
   catch (err) { return { ok: false, error: err.message }; }
 });
-ipcMain.handle('gemini:generate', async (e, body) => {
-  try { return await generate(body); }
+ipcMain.handle('gemini:generate', async (e, body, opts) => {
+  try { return await generate(body, { code: !!(opts && opts.code) }); }
   catch (err) { return { ok: false, code: 'ERROR', error: err.message }; }
 });
 ipcMain.handle('tool:run', async (e, name, args) => {
