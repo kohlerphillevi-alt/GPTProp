@@ -617,7 +617,7 @@ const RISKY_CMD = [
 ];
 // Tastatur-Eingaben per Skript umgehen die Spam-Sperre – dafür gibt es ui_type
 const SCRIPT_KEYS = /sendkeys|sendwait|keybd_event|sendinput/i;
-const SEND_LIMIT = 3, SEND_WINDOW = 60e3, SAME_LIMIT = 2, SAME_WINDOW = 10 * 60e3;
+const SEND_LIMIT = 3, SEND_LIMIT_PLUS = 20, SEND_WINDOW = 60e3, SAME_LIMIT = 2, SAME_WINDOW = 10 * 60e3;
 let sentLog = [];
 // Ist das ein Absenden in einer Chat-/Mail-App? Liefert { target, text, count }
 function sendInfo(name, a) {
@@ -642,7 +642,8 @@ function spamBlock(name, a) {
   if (!s) return '';
   const now = Date.now();
   sentLog = sentLog.filter((x) => now - x.at < SAME_WINDOW);
-  if (s.count > 1 || sentLog.filter((x) => now - x.at < SEND_WINDOW).length >= SEND_LIMIT) return `Spam-Schutz: höchstens ${SEND_LIMIT} Nachrichten pro Minute, nie mehrere auf einmal. Nicht erneut versuchen.`;
+  const limit = planInfo().plus ? SEND_LIMIT_PLUS : SEND_LIMIT;
+  if (s.count > 1 || sentLog.filter((x) => now - x.at < SEND_WINDOW).length >= limit) return `Spam-Schutz: höchstens ${limit} Nachrichten pro Minute, nie mehrere auf einmal. Nicht erneut versuchen.`;
   const norm = s.text.replace(/\s+/g, ' ').trim().toLowerCase();
   if (norm && sentLog.filter((x) => x.text === norm).length >= SAME_LIMIT) return 'Spam-Schutz: Dieselbe Nachricht wurde schon zweimal gesendet. Nicht erneut versuchen.';
   return '';

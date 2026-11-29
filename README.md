@@ -58,7 +58,7 @@ Die KI arbeitet mit deinen Benutzerrechten. Deshalb ist standardmäßig eingesch
 - **Rückfrage bei riskanten Aktionen:** Löschen, Überschreiben, Deinstallieren und Systemänderungen. Öffnen und Herunterfahren gehen ohne Frage.
 - **Nachrichten vorher ansehen:** Bei Discord, WhatsApp, Mail usw. siehst du den Text und klickst auf „Senden“.
 
-Immer aktiv ist die **Spam-Sperre** (höchstens 3 Nachrichten pro Minute). Gelöschte Dateien landen im Papierkorb.
+Immer aktiv ist die **Spam-Sperre** (höchstens 3 Nachrichten pro Minute, mit Plus 20; nie mehrere auf einmal, dieselbe Nachricht höchstens zweimal in 10 Minuten). Gelöschte Dateien landen im Papierkorb.
 
 ## 🛠️ Selbst bauen
 
