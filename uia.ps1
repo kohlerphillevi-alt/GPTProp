@@ -104,6 +104,16 @@ function Restore-Windows($wins) {
   if ($did) { Start-Sleep -Milliseconds 500 }
 }
 function Find-Window([string]$q, [double]$waitSec) { $h = @(Find-Windows $q $waitSec); if ($h.Count) { $h[0] } else { $null } }
+# Nur zum Ansehen/Klicken: Titel wie "@Name - Discord" ändern sich – dann reicht der App-Name am Ende.
+# Beim Tippen gibt es das bewusst NICHT, sonst könnte eine Nachricht im falschen Chat landen.
+function Resolve-ViewQuery {
+  $q = [string]$script:A.window
+  if ($q -match ' - ' -and -not (Find-Window $q 1)) {
+    $last = ($q -split ' - ')[-1].Trim()
+    if ($last -and (Find-Window $last 0)) { $script:A.window = $last }
+  }
+}
+function No-Window([string]$q) { Fail ("Kein Fenster gefunden: " + $q + ". Offene Fenster: " + ((Get-Windows | ForEach-Object { $_.title }) -join ' | ')) }
 function CT($e) { ($e.Cached.ControlType.ProgrammaticName -replace '^ControlType\.', '') }
 # Eingabefeld? (auch klassische Windows-Felder, die nur als "Pane" erscheinen)
 function Test-Input($e) { (CT $e) -in @('Edit', 'Document') -or ($e.Cached.ClassName + '') -match '(?i)(^|\.)(edit|richedit[0-9a-z]*)(\.|$)' }
@@ -136,14 +146,17 @@ function Find-Elements($root, [string]$name, [string]$type) {
   $out | Sort-Object score -Descending
 }
 # Sucht ein Element in allen passenden Fenstern und wartet, bis es erscheint
-function Wait-Element([string]$winQuery, [string]$name, [string]$type, [double]$waitSec, [int]$nth) {
+function Wait-Element([string]$winQuery, [string]$name, [string]$type, [double]$waitSec, [int]$nth, [switch]$InputOnly) {
   $end = (Get-Date).AddSeconds([Math]::Max($waitSec, 0))
   do {
     $all = @()
     $wins = @(Find-Windows $winQuery 0)
     Restore-Windows $wins
     foreach ($w in $wins) {
-      foreach ($c in @(Find-Elements $w.el $name $type)) { $c | Add-Member -NotePropertyName win -NotePropertyValue $w -Force; $all += $c }
+      foreach ($c in @(Find-Elements $w.el $name $type)) {
+        if ($InputOnly -and -not ($c.type -eq 'ComboBox' -or (Test-Input $c.el))) { continue }
+        $c | Add-Member -NotePropertyName win -NotePropertyValue $w -Force; $all += $c
+      }
     }
     $all = @($all | Sort-Object score -Descending)
     if ($all.Count -gt $nth) { return $all[$nth] }
@@ -263,6 +276,48 @@ function Get-EditText($e) {
   $null
 }
 function Norm([string]$s) { ($s -replace '[\s\u200B\uFEFF]', '') }
+function Set-ElementFocus($el, [string]$label) {
+  try { $el.SetFocus() } catch {
+    $has = $false; try { $has = $el.Current.HasKeyboardFocus } catch {}
+    if (-not $has) { Fail ('"' + $label + '" kann nicht angewählt werden (vielleicht verdeckt ein Fenster oder Menü in der App das Element). Mit ui_snapshot neu ansehen. ' + $TakeoverHint) }
+  }
+  Start-Sleep -Milliseconds 200
+}
+function Paste-Text([string]$text) {
+  $old = $null; $img = $null
+  try { $old = [System.Windows.Forms.Clipboard]::GetText(); if (-not $old -and [System.Windows.Forms.Clipboard]::ContainsImage()) { $img = [System.Windows.Forms.Clipboard]::GetImage() } } catch {}
+  [System.Windows.Forms.Clipboard]::SetText($text)
+  [System.Windows.Forms.SendKeys]::SendWait('^v'); Start-Sleep -Milliseconds 350
+  try { if ($old) { [System.Windows.Forms.Clipboard]::SetText($old) } elseif ($img) { [System.Windows.Forms.Clipboard]::SetImage($img) } else { [System.Windows.Forms.Clipboard]::Clear() } } catch {}
+}
+# Läuft innerhalb von Use-Keyboard: Feld anwählen, Text einfügen, prüfen, ggf. abschicken
+function Paste-Into([IntPtr]$h, $target, [string]$text, [bool]$enter, [bool]$replace) {
+  Set-ElementFocus $target ([string]$target.Current.Name)
+  Assert-Front $h
+  $lines = $text.Replace("`r", '')
+  if ($replace -and (CT $target) -in @('Edit', 'ComboBox')) {
+    $have = Get-EditText $target
+    if ($have -ne $null -and $have.Length -le 2000) { [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 60 }
+  }
+  Paste-Text $lines
+  $now = Get-EditText $target
+  if ($now -ne $null) {
+    $probe = Norm $lines; if ($probe.Length -gt 30) { $probe = $probe.Substring(0, 30) }
+    $script:verified = (Norm $now).Contains($probe)
+    if (-not $script:verified) { Fail 'Der Text ist nicht im Eingabefeld angekommen – nichts gesendet.' }
+  }
+  if ($enter) {
+    Assert-Front $h
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    # Nicht gesendet ist es nur, wenn das Feld danach noch genauso aussieht (ein leerer Platzhalter zählt als gesendet)
+    for ($i = 0; $i -lt 10; $i++) {
+      Start-Sleep -Milliseconds 200
+      $after = $null; try { $after = Get-EditText $target } catch {}
+      $script:sent = ($after -eq $null) -or ($now -eq $null) -or (Norm $after) -ne (Norm $now) -or -not (Norm $after).Contains((Norm $lines))
+      if ($script:sent) { break }
+    }
+  }
+}
 function Type-Chromium($w, $target, [string]$text) {
   $h = [IntPtr]$w.el.Current.NativeWindowHandle
   if (-not $target) {
@@ -274,29 +329,56 @@ function Type-Chromium($w, $target, [string]$text) {
     if (-not $target) { Fail 'Kein eindeutiges Eingabefeld gefunden. Bitte field angeben (siehe ui_snapshot).' }
   }
   $script:sent = $false; $script:verified = $false
-  Use-Keyboard $h {
-    $target.SetFocus(); Start-Sleep -Milliseconds 200
-    Assert-Front $h
-    $lines = $text.Replace("`r", '')
-    $old = $null; try { $old = [System.Windows.Forms.Clipboard]::GetText() } catch {}
-    [System.Windows.Forms.Clipboard]::SetText($lines)
-    [System.Windows.Forms.SendKeys]::SendWait('^v'); Start-Sleep -Milliseconds 350
-    try { if ($old) { [System.Windows.Forms.Clipboard]::SetText($old) } else { [System.Windows.Forms.Clipboard]::Clear() } } catch {}
-    $now = Get-EditText $target
-    if ($now -ne $null) {
-      $probe = Norm $lines; if ($probe.Length -gt 30) { $probe = $probe.Substring(0, 30) }
-      $script:verified = (Norm $now).Contains($probe)
-      if (-not $script:verified) { Fail 'Der Text ist nicht im Eingabefeld angekommen – nichts gesendet.' }
-    }
-    if ($script:A.press_enter) {
-      Assert-Front $h
-      [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 350
-      $after = Get-EditText $target
-      $script:sent = ($after -eq $null) -or -not (Norm $after).Contains((Norm $lines))
-    }
-  }
+  Use-Keyboard $h { Paste-Into $h $target $text ([bool]$script:A.press_enter) (-not $script:A.append) }
   $res = @{ ok = $true; typed_chars = $text.Length; method = 'focus'; verified = $script:verified; window = $w.title; field = $target.Current.Name }
   if ($script:A.press_enter) { $res.sent = $script:sent; if (-not $script:sent) { $res.ok = $false; $res.error = 'Text steht im Feld, wurde aber offenbar nicht abgeschickt.' } }
+  Out-Json $res
+}
+
+# ---------- Discord: Chat per Schnellsuche (Strg+K) öffnen, Namen prüfen, erst dann senden ----------
+function Get-DiscordWindow {
+  $ws = Get-Windows
+  $h = @($ws | Where-Object { $_.process -like 'Discord*' })
+  if (-not $h) { $h = @($ws | Where-Object { $_.title -match '(^|[-|] )Discord$' -and (Test-Chromium ([IntPtr]$_.el.Current.NativeWindowHandle)) }) }
+  if ($h) { $h[0] }
+}
+function Chat-Name([string]$s) { (($s.Trim() -replace '^(?i)(nachricht\s+an\s+|message\s+(?=[@#]))', '') -replace '^[@#]\s*', '').Trim() }
+function Find-MessageField($w) { Find-All $w.el | Where-Object { -not $_.Cached.IsOffscreen -and (CT $_) -eq 'Edit' -and $_.Cached.Name -match '^(?i)\s*(nachricht an |message [@#])' } | Select-Object -First 1 }
+function Send-Discord([string]$to, [string]$text) {
+  $w = Get-DiscordWindow
+  if (-not $w) { Fail 'Discord ist nicht offen. Erst app_launch "Discord" und dann noch einmal discord_message.' }
+  $h = [IntPtr]$w.el.Current.NativeWindowHandle
+  $want = (Chat-Name $to).ToLower()
+  $query = $to; if ($query -notmatch '^[@#]') { $query = '@' + $query }
+  $script:sent = $false; $script:verified = $false; $script:chat = ''
+  Use-Keyboard $h {
+    Start-Sleep -Milliseconds 200
+    $field = Find-MessageField $w
+    if (-not $field -or (Chat-Name $field.Cached.Name).ToLower() -ne $want) {
+      Assert-Front $h
+      [System.Windows.Forms.SendKeys]::SendWait('^k'); Start-Sleep -Milliseconds 500
+      Assert-Front $h
+      Paste-Text $query; Start-Sleep -Milliseconds 500
+      Assert-Front $h
+      [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+      for ($i = 0; $i -lt 12; $i++) {
+        Start-Sleep -Milliseconds 250
+        $field = Find-MessageField $w
+        if ($field -and (Chat-Name $field.Cached.Name).ToLower() -eq $want) { break }
+      }
+    }
+    $open = ''; if ($field) { $open = Chat-Name $field.Current.Name }
+    if ($open.ToLower() -ne $want) {
+      Assert-Front $h
+      [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+      if ($open) { Fail ("Chat '" + $to + "' nicht eindeutig gefunden – NICHTS gesendet. Offen ist jetzt '" + $open + "'. Nur wenn der Nutzer genau diese Person meint: discord_message mit to='" + $open + "'. Sonst nach dem genauen Discord-Namen fragen.") }
+      Fail ("Chat '" + $to + "' nicht gefunden – nichts gesendet. Nach dem genauen Discord-Namen fragen.")
+    }
+    $script:chat = $open
+    Paste-Into $h $field $text $true $true
+  }
+  $res = @{ ok = $true; sent = $script:sent; to = $script:chat; typed_chars = $text.Length; verified = $script:verified }
+  if (-not $script:sent) { $res.ok = $false; $res.error = 'Text steht im Feld, wurde aber offenbar nicht abgeschickt.' }
   Out-Json $res
 }
 
@@ -312,6 +394,7 @@ function Invoke-Action([string]$act) {
       if (-not $q) { Fail 'Kein App-Name angegeben.' }
       function Match-App($apps) {
         $m = $apps | Where-Object { $_.Name.ToLower() -eq $q } | Select-Object -First 1
+        if (-not $m) { $apps = @($apps | Where-Object { $_.Name -notmatch '(?i)uninstall|deinstall' }) }
         if (-not $m) { $m = $apps | Where-Object { $_.Name.ToLower().StartsWith($q) } | Select-Object -First 1 }
         if (-not $m) { $m = $apps | Where-Object { $_.Name.ToLower().Contains($q) } | Select-Object -First 1 }
         if (-not $m) {
@@ -330,9 +413,18 @@ function Invoke-Action([string]$act) {
       Start-Process ("shell:AppsFolder\" + $m.AppID)
       Out-Json @{ ok = $true; launched = $m.Name }
     }
+    'discord_message' {
+      $to = ([string]$A.to).Trim(); $text = [string]$A.text
+      if (-not (Chat-Name $to)) { Fail 'Kein Empfänger angegeben.' }
+      if (-not $text.Trim()) { Fail 'Keine Nachricht angegeben.' }
+      if ($text.Length -gt 2000) { Fail 'Die Nachricht ist länger als 2000 Zeichen.' }
+      if (-not ($A.allow_keys -or $A.allow_takeover)) { Fail 'Für Discord muss in GPTProp unter Einstellungen das kurze Tippen mit Fokus eingeschaltet sein.' }
+      Send-Discord $to $text
+    }
     'snapshot' {
+      Resolve-ViewQuery
       $w = Find-Window $A.window (Wait-Sec)
-      if (-not $w) { Fail ("Kein Fenster gefunden: " + $A.window + ". Offene Fenster: " + ((Get-Windows | ForEach-Object { $_.title }) -join ' | ')) }
+      if (-not $w) { No-Window $A.window }
       $filter = ([string]$A.filter).ToLower()
       $items = New-Object System.Collections.Generic.List[string]; $seen = @{}
       $snapWins = @(Find-Windows $A.window 0)
@@ -368,8 +460,9 @@ function Invoke-Action([string]$act) {
       Out-Json @{ window = $w.title; process = $w.process; elements = $items.ToArray(); truncated = ($items.Count -ge 150); hint = 'Klicken mit ui_click(window, name). Elemente ohne Namen per ui_click_at(x,y).' }
     }
     'click' {
+      Resolve-ViewQuery
       $w = Find-Window $A.window (Wait-Sec)
-      if (-not $w) { Fail ("Kein Fenster gefunden: " + $A.window) }
+      if (-not $w) { No-Window $A.window }
       $nth = 0; if ($A.index) { $nth = [int]$A.index }
       $hit = Wait-Element ([string]$A.window) ([string]$A.name) ([string]$A.type) (Wait-Sec) $nth
       if (-not $hit) { Fail ("Element '" + $A.name + "' nicht gefunden in '" + $w.title + "'. Tipp: ui_snapshot nutzen.") }
@@ -385,7 +478,7 @@ function Invoke-Action([string]$act) {
         if ($A.allow_takeover) { Use-Takeover $h { Mouse-Click $x $y ([bool]$A.right) ([bool]$A.double) }; $method = 'mouse' }
         elseif ($A.allow_keys -and -not $special -and (Test-Chromium $h)) {
           # Discord/Browser ignorieren Hintergrund-Klicks: Element anwählen und mit Enter auslösen (ohne Maus)
-          Use-Keyboard $h { $e.SetFocus(); Start-Sleep -Milliseconds 200; if (-not $e.Current.HasKeyboardFocus) { Fail ('"' + $hit.name + '" lässt sich hier nur mit der Maus anklicken. ' + $TakeoverHint) }; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 250 }
+          Use-Keyboard $h { Set-ElementFocus $e $hit.name; if (-not $e.Current.HasKeyboardFocus) { Fail ('"' + $hit.name + '" lässt sich hier nur mit der Maus anklicken. ' + $TakeoverHint) }; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 250 }
           $method = 'focus'
         }
         else { Post-Click $h $x $y ([bool]$A.right) ([bool]$A.double); $method = 'background' }
@@ -403,11 +496,15 @@ function Invoke-Action([string]$act) {
         Out-Json @{ ok = $true; typed_chars = $text.Length; method = 'keys' }
       }
       $w = Find-Window $A.window (Wait-Sec)
-      if (-not $w) { Fail ("Kein Fenster gefunden: " + $A.window) }
+      if (-not $w) { No-Window $A.window }
       $target = $null
       if ($A.field) {
-        $hit = Wait-Element ([string]$A.window) ([string]$A.field) '' (Wait-Sec) 0
-        if (-not $hit) { Fail ("Feld '" + $A.field + "' nicht gefunden.") }
+        $hit = Wait-Element ([string]$A.window) ([string]$A.field) '' (Wait-Sec) 0 -InputOnly
+        if (-not $hit) { $hit = Wait-Element ([string]$A.window) ([string]$A.field) '' 0 0; if ($hit -and $hit.type -in @('Text', 'Button', 'Hyperlink', 'Image')) { $hit = $null } }
+        if (-not $hit) {
+          $names = @(Find-All $w.el | Where-Object { -not $_.Cached.IsOffscreen -and (Test-Input $_) -and $_.Cached.Name } | ForEach-Object { $_.Cached.Name } | Select-Object -First 8)
+          Fail ("Feld '" + $A.field + "' nicht gefunden in '" + $w.title + "'. Sichtbare Eingabefelder: " + ($names -join ' | ') + ". Für eine Discord-Nachricht an eine bestimmte Person: discord_message.")
+        }
         $target = $hit.el; $w = $hit.win
       } else {
         Restore-Windows @($w)
@@ -460,7 +557,7 @@ function Invoke-Action([string]$act) {
     'keys' {
       $keys = [string]$A.keys
       $w = $null; $h = [IntPtr]::Zero
-      if ($A.window) { $w = Find-Window $A.window (Wait-Sec); if (-not $w) { Fail ("Kein Fenster gefunden: " + $A.window) }; $h = [IntPtr]$w.el.Current.NativeWindowHandle }
+      if ($A.window) { $w = Find-Window $A.window (Wait-Sec); if (-not $w) { No-Window $A.window }; $h = [IntPtr]$w.el.Current.NativeWindowHandle }
       if ($w -and ($A.allow_keys -or $A.allow_takeover) -and (Test-Chromium $h)) {
         Restore-Windows @($w)
         Use-Keyboard $h { [System.Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Milliseconds 120 }

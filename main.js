@@ -16,6 +16,7 @@ function loadSettings() {
   catch { settings = { ...DEFAULTS }; }
   // Einmalig: Nachfragen standardmäßig aus (kann in den Einstellungen wieder eingeschaltet werden)
   if (settings.noConfirmMigrated !== true) { settings.confirmActions = false; settings.noConfirmMigrated = true; saveSettings(); }
+  // Schutz-Schalter sind standardmäßig an (Öffnen und Herunterfahren bleiben ohne Rückfrage)
   // 2.1: versehentlich wieder eingeschaltete Rückfragen einmalig zurücksetzen
   if (settings.noConfirmMigrated2 !== true) { settings.confirmActions = false; settings.noConfirmMigrated2 = true; saveSettings(); }
   // Einmalig: Sprachsteuerung für bestehende Installationen einschalten (neue Installationen: aus)
@@ -156,6 +157,8 @@ function bodyFor(model, body) {
 }
 
 function parseRetry(j) {
+  // Tageskontingent aufgebraucht: lange sperren statt jede Minute erneut zu fragen
+  if ((j?.error?.details || []).some((x) => (x.violations || []).some((v) => /PerDay/i.test(v.quotaId || '')))) return 3600e3;
   const d = (j?.error?.details || []).find((x) => String(x['@type'] || '').includes('RetryInfo'));
   const s = d && parseFloat(String(d.retryDelay || '').replace('s', ''));
   return s && isFinite(s) ? Math.min(Math.max(s, 5), 3600) * 1000 : 60000;
@@ -174,18 +177,24 @@ async function generate(body) {
     ranked = [];
   }
   if (!ranked.length) ranked = FALLBACK_MODELS.slice();
+  // Modelle, die es nicht (mehr) gibt (404), eine Woche lang gar nicht erst fragen – auch nach Neustart
+  const dead = settings.deadModels || {};
+  const alive = ranked.filter((m) => !((dead[m] || 0) > Date.now()));
+  if (alive.length) ranked = alive;
   // Fest gewähltes Modell zuerst; bei "Automatisch" das zuletzt funktionierende zuerst (spart Fehlversuche)
   const first = settings.model && settings.model !== 'auto' ? settings.model : (lastModel && ranked.includes(lastModel) && /lite/.test(lastModel) ? lastModel : '');
   let order = first ? [first, ...ranked.filter((m) => m !== first)] : ranked;
   const now = Date.now();
   const ready = order.filter((m) => (cooldown.get(m) || 0) <= now);
-  // Sind alle gesperrt, die mit der kürzesten Sperre zuerst probieren
-  order = ready.length ? ready : order.slice().sort((a, b) => (cooldown.get(a) || 0) - (cooldown.get(b) || 0));
+  // Gesperrte Modelle als Reserve hinten anstellen (kürzeste Sperre zuerst)
+  const resting = order.filter((m) => !ready.includes(m)).sort((a, b) => (cooldown.get(a) || 0) - (cooldown.get(b) || 0));
+  order = ready.concat(resting.filter((m) => !ready.length || cooldown.get(m) - now <= 60000));
   order = order.slice(0, 6);
   log('Anfrage, Reihenfolge:', order.map((m) => m.replace(/^models\//, '')).join(' > '), '| Auth:', authMode.get(key) || defaultMode(key));
 
   const deadline = Date.now() + 90000; // nie länger als 90 s insgesamt
   let lastErr = 'Unbekannter Fehler';
+  const media = JSON.stringify(body || {}).includes('"inlineData"');
   for (let i = 0; i < order.length; i++) {
     const model = order[i];
     const left = deadline - Date.now();
@@ -199,13 +208,13 @@ async function generate(body) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: bodyFor(model, body),
-        signal: AbortSignal.timeout(Math.min(30000, left)) // hängt ein Modell, schnell zum nächsten
+        signal: AbortSignal.timeout(Math.min(media || i >= 2 ? 30000 : 18000, left)) // hängt ein Modell, schnell zum nächsten
       });
       j = await r.json().catch(() => ({}));
     } catch (e) {
       lastErr = `${short}: Netzwerkfehler – ` + (e.name === 'TimeoutError' ? 'keine Antwort innerhalb des Zeitlimits' : (e.cause && e.cause.code) || e.message);
       log(short, 'FEHLER', lastErr, `${Date.now() - t0}ms`);
-      cooldown.set(model, Date.now() + 60000);
+      cooldown.set(model, Date.now() + (e.name === 'TimeoutError' ? 180000 : 15000));
       continue;
     }
     const cand = j?.candidates?.[0];
@@ -224,7 +233,10 @@ async function generate(body) {
       return { ok: false, code: 'BAD_KEY', error: 'Der API-Key wurde abgelehnt: ' + msg + (reason ? ` (${reason})` : '') + keyHint(key) };
     }
     if (r.status === 429) cooldown.set(model, Date.now() + parseRetry(j));
-    else if (r.status === 404 || r.status === 403) cooldown.set(model, Date.now() + 6 * 3600e3);
+    else if (r.status === 404 || r.status === 403) {
+      cooldown.set(model, Date.now() + 6 * 3600e3);
+      if (r.status === 404) { settings.deadModels = { ...(settings.deadModels || {}), [model]: Date.now() + 7 * 86400e3 }; saveSettings(); }
+    }
     else if (r.status >= 500) cooldown.set(model, Date.now() + 30000);
     // 400 (z. B. Modell unterstützt etwas nicht): ohne Sperre nächstes Modell probieren
   }
@@ -459,7 +471,7 @@ async function transcribe(b64) {
   if (/^NICHTS\.?$/i.test(t)) t = '';
   return { ok: true, text: t };
 }
-const UIA_ACTIONS = ['windows', 'launch', 'snapshot', 'click', 'type', 'keys', 'click_at'];
+const UIA_ACTIONS = ['windows', 'launch', 'snapshot', 'click', 'type', 'keys', 'click_at', 'discord_message'];
 // Dauerhaft laufender Steuerungsdienst (spart pro Aktion 1–2 Sekunden PowerShell-Start)
 let uiaProc = null, uiaSeq = 0, uiaChain = Promise.resolve();
 const uiaPending = new Map();
@@ -510,6 +522,7 @@ async function uia(action, args = {}) {
 
 const TOOLS = {
   async app_launch({ name }) { return uia('launch', { name }); },
+  async discord_message(a) { return uia('discord_message', { to: a.to, text: a.text, wait_seconds: 10 }); },
   async ui_windows() { return uia('windows', {}); },
   async ui_snapshot(a) { return uia('snapshot', { window: a.window, filter: a.filter, wait_seconds: a.wait_seconds ?? 8 }); },
   async ui_click(a) { return uia('click', { window: a.window, name: a.name, type: a.type, index: a.index, mouse: a.mouse, right: a.right, double: a.double, wait_seconds: a.wait_seconds ?? 8 }); },
@@ -593,6 +606,73 @@ const TOOLS = {
   async clipboard_write({ text }) { clipboard.writeText(String(text ?? '')); return { ok: true }; }
 };
 
+/* ======================= Schutz: riskante Aktionen, Nachrichten, Spam ======================= */
+const CHAT_APPS = /discord|whatsapp|telegram|signal|teams|messenger|instagram|snapchat|outlook|gmail|e-?mail|skype|slack/i;
+const SEND_NAME = /^\s*(senden|send|absenden|nachricht senden|send message)\b/i;
+const RISKY_CMD = [
+  /(^|[;|&{(\n]\s*)(remove-item|rm|ri|del|erase|rmdir|rd|clear-content)\b/i,
+  /\b(clear-recyclebin|format-volume|clear-disk|remove-partition|diskpart|vssadmin|bcdedit|remove-itemproperty|uninstall-package|remove-appxpackage|remove-localuser|set-executionpolicy)\b/i,
+  /\bformat(\.com)?\s+[a-z]:/i, /\breg(\.exe)?\s+(delete|add)\b/i, /\bwinget\s+(uninstall|remove)\b/i, /\bmsiexec(\.exe)?\s+\/(x|uninstall)\b/i,
+  /\bnet(\.exe)?\s+user\b/i, /\bschtasks(\.exe)?\s+\/delete\b/i, /(::delete|\.delete)\s*\(/i, /\b(set-itemproperty|new-itemproperty)\b[^\n]*hklm/i, /-encodedcommand\b/i
+];
+// Tastatur-Eingaben per Skript umgehen die Spam-Sperre – dafür gibt es ui_type
+const SCRIPT_KEYS = /sendkeys|sendwait|keybd_event|sendinput/i;
+const SEND_LIMIT = 3, SEND_WINDOW = 60e3, SAME_LIMIT = 2, SAME_WINDOW = 10 * 60e3;
+let sentLog = [];
+// Ist das ein Absenden in einer Chat-/Mail-App? Liefert { target, text, count }
+function sendInfo(name, a) {
+  const win = String(a.window || '');
+  if (name === 'discord_message') return { target: `Discord: ${String(a.to || '?')}`, text: String(a.text || ''), count: 1 };
+  if (name === 'ui_type') {
+    if (a.press_enter && (!win || CHAT_APPS.test(win))) return { target: win || 'dem aktiven Fenster', text: String(a.text || ''), count: 1 };
+    return null;
+  }
+  if (name === 'ui_keys') {
+    if (win && !CHAT_APPS.test(win)) return null;
+    let count = 0;
+    for (const m of String(a.keys || '').matchAll(/\{ENTER(?: (\d+))?\}|~/gi)) count += m[1] ? +m[1] : 1;
+    return count ? { target: win || 'dem aktiven Fenster', text: '', count } : null;
+  }
+  if (name === 'ui_click' && CHAT_APPS.test(win) && SEND_NAME.test(String(a.name || ''))) return { target: win, text: '', count: 1 };
+  return null;
+}
+function spamBlock(name, a) {
+  if (name === 'run_command' && SCRIPT_KEYS.test(String(a.command || ''))) return 'Blockiert: Tastatureingaben per Skript sind nicht erlaubt. Nutze ui_type bzw. ui_keys.';
+  const s = sendInfo(name, a);
+  if (!s) return '';
+  const now = Date.now();
+  sentLog = sentLog.filter((x) => now - x.at < SAME_WINDOW);
+  if (s.count > 1 || sentLog.filter((x) => now - x.at < SEND_WINDOW).length >= SEND_LIMIT) return `Spam-Schutz: höchstens ${SEND_LIMIT} Nachrichten pro Minute, nie mehrere auf einmal. Nicht erneut versuchen.`;
+  const norm = s.text.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (norm && sentLog.filter((x) => x.text === norm).length >= SAME_LIMIT) return 'Spam-Schutz: Dieselbe Nachricht wurde schon zweimal gesendet. Nicht erneut versuchen.';
+  return '';
+}
+function noteSend(name, a) {
+  const s = sendInfo(name, a);
+  if (!s) return null;
+  const entry = { at: Date.now(), text: s.text.replace(/\s+/g, ' ').trim().toLowerCase() };
+  sentLog.push(entry);
+  return entry;
+}
+// Fehlversuche (nichts abgeschickt) zählen nicht. Bei unklarem Ausgang bleibt der Eintrag stehen.
+const nothingSent = (res) => !!(res && res.error && res.sent === undefined && !/Zeitüberschreitung|beendet/.test(res.error));
+const forgetSend = (entry) => { if (entry) sentLog = sentLog.filter((x) => x !== entry); };
+// Muss vorher nachgefragt werden?
+function confirmFor(name, a) {
+  const s = sendInfo(name, a);
+  if (s && settings.confirmMessages !== false) return { title: `Nachricht an ${s.target} absenden?`, body: s.text || '(der Text, der gerade im Eingabefeld steht)', yes: 'Senden' };
+  if (settings.confirmRisky === false) return null;
+  if (name === 'delete_item') return { title: 'Wirklich in den Papierkorb verschieben?', body: String(a.path || ''), yes: 'Verschieben' };
+  if (name === 'run_command' && RISKY_CMD.some((re) => re.test(String(a.command || '')))) return { title: 'Dieser Befehl kann etwas löschen oder am System ändern', body: String(a.command || ''), yes: 'Ausführen' };
+  if (name === 'write_file' && !a.append) { try { const f = expandPath(a.path); if (fs.existsSync(f)) return { title: 'Vorhandene Datei überschreiben?', body: f, yes: 'Überschreiben' }; } catch { /* egal */ } }
+  return null;
+}
+ipcMain.handle('tool:check', (e, name, a) => {
+  a = a && typeof a === 'object' ? a : {};
+  const block = spamBlock(name, a);
+  return block ? { block } : { confirm: confirmFor(name, a) };
+});
+
 /* ======================= IPC ======================= */
 function publicSettings() {
   const key = getKey();
@@ -600,7 +680,7 @@ function publicSettings() {
     hasKey: !!key, keyMasked: mask(key), model: settings.model || 'auto', confirmActions: settings.confirmActions !== false,
     autostart: app.getLoginItemSettings().openAtLogin, version: app.getVersion(), logFile: LOG_FILE(),
     hasSpotify: !!(spotifyCreds().id && spotifyCreds().secret), spotifyIdMasked: mask(spotifyCreds().id),
-    takeover: settings.takeover === true, focusTyping: settings.focusTyping !== false, autoUpdate: settings.autoUpdate !== false, update: updState,
+    confirmRisky: settings.confirmRisky !== false, confirmMessages: settings.confirmMessages !== false, takeover: settings.takeover === true, focusTyping: settings.focusTyping !== false, autoUpdate: settings.autoUpdate !== false, update: updState,
     hotkeyOpen: hk('hotkeyOpen'), hotkeyVoice: hk('hotkeyVoice'), hotkeyStatus: { ...hotkeyStatus }, hotkeyDefaults: HOTKEY_DEFAULTS,
     voice: !!settings.voice, voiceSpeak: settings.voiceSpeak !== false, ttsVoice: settings.ttsVoice || '', ttsRate: settings.ttsRate || 1.25, voiceSensitivity: settings.voiceSensitivity || 'normal', voiceState, lastModel: lastModel.replace(/^models\//, ''),
     env: { user: os.userInfo().username, home: os.homedir(), desktop: app.getPath('desktop'), downloads: app.getPath('downloads'), documents: app.getPath('documents'), os: `${os.type()} ${os.release()}` }
@@ -609,7 +689,7 @@ function publicSettings() {
 
 ipcMain.handle('settings:get', () => publicSettings());
 ipcMain.handle('settings:set', (e, s = {}) => {
-  if (typeof s.apiKey === 'string') { setKey(s.apiKey); modelCache = { key: '', at: 0, list: [] }; cooldown.clear(); }
+  if (typeof s.apiKey === 'string') { delete settings.deadModels; setKey(s.apiKey); modelCache = { key: '', at: 0, list: [] }; cooldown.clear(); }
   if (typeof s.spotifyId === 'string') { settings.spotifyId = encSecret(s.spotifyId); spToken = { id: '', token: '', exp: 0 }; }
   if (typeof s.spotifySecret === 'string') { settings.spotifySecret = encSecret(s.spotifySecret); spToken = { id: '', token: '', exp: 0 }; }
   if (typeof s.model === 'string') settings.model = s.model || 'auto';
@@ -625,6 +705,8 @@ ipcMain.handle('settings:set', (e, s = {}) => {
   }
   if (typeof s.voice === 'boolean') { settings.voice = s.voice; applyVoice(); }
   if (typeof s.takeover === 'boolean') settings.takeover = s.takeover;
+  if (typeof s.confirmRisky === 'boolean') settings.confirmRisky = s.confirmRisky;
+  if (typeof s.confirmMessages === 'boolean') settings.confirmMessages = s.confirmMessages;
   if (typeof s.focusTyping === 'boolean') settings.focusTyping = s.focusTyping;
   if (typeof s.autoUpdate === 'boolean') { settings.autoUpdate = s.autoUpdate; scheduleUpdates(); }
   // Tastenkürzel: prüfen, registrieren; schlägt es fehl, altes Kürzel behalten
@@ -675,7 +757,15 @@ ipcMain.handle('gemini:generate', async (e, body) => {
 ipcMain.handle('tool:run', async (e, name, args) => {
   const fn = Object.prototype.hasOwnProperty.call(TOOLS, name) ? TOOLS[name] : null;
   if (!fn) return { error: 'Unbekanntes Werkzeug: ' + name };
-  try { return await fn(args || {}); }
+  const block = spamBlock(name, args || {});
+  if (block) { log('Blockiert:', name); return { error: block }; }
+  const entry = noteSend(name, args || {});
+  try {
+    const res = await fn(args || {});
+    if (nothingSent(res)) forgetSend(entry);
+    if (res && res.error) log('Werkzeug', name, 'Fehler:', String(res.error).slice(0, 200));
+    return res;
+  }
   catch (err) { return { error: err.message }; }
 });
 

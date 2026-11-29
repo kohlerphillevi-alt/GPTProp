@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('api', {
   testSpotify: (id, secret) => ipcRenderer.invoke('spotify:test', id, secret),
   listModels: (force) => ipcRenderer.invoke('gemini:models', force),
   generate: (body) => ipcRenderer.invoke('gemini:generate', body),
+  toolCheck: (name, args) => ipcRenderer.invoke('tool:check', name, args),
   tool: (name, args) => ipcRenderer.invoke('tool:run', name, args),
   onOpenSettings: (cb) => ipcRenderer.on('open-settings', () => cb()),
   transcribe: (b64) => ipcRenderer.invoke('voice:transcribe', b64),

@@ -20,6 +20,7 @@ Unter **[Releases](../../releases/latest)** gibt es zwei Varianten:
 - **KI-Chat mit Gemini (gratis):** Eigener API-Key in den Einstellungen. GPTProp wählt automatisch das schnellste verfügbare Gratis-Modell (Flash-Lite) und weicht bei Limits/Ausfällen selbstständig auf andere Modelle aus.
 - **PC-Zugriff:** PowerShell-Befehle, Dateien lesen/schreiben/auflisten, Papierkorb, Programme/Ordner/Webseiten öffnen, Zwischenablage, Systeminfos, Herunterfahren/Neustart.
 - **Jede App bedienen:** Über Windows UI Automation liest GPTProp Knöpfe & Felder von Fenstern und kann klicken und tippen – z. B. *„Starte Minecraft im NoRisk Launcher“*.
+- **Discord-Nachrichten:** GPTProp öffnet den Chat selbst, prüft den Namen und sendet erst dann.
 - **Läuft im Hintergrund:** Klicken und Tippen ohne deinen Mauszeiger. Nur Discord und Browser brauchen beim Tippen kurz den Fokus (abschaltbar).
 - **Spotify:** Play/Pause/Weiter/Zurück/Lautstärke/„Was läuft?“ sofort; Songs per Name abspielen mit optionalem kostenlosem Spotify-Developer-Zugang.
 - **Sprachsteuerung „Hey Prop“:** Aktivierungswort wird offline von Windows erkannt, der Befehl per Gemini transkribiert, Antworten werden vorgelesen (Stimme & Tempo einstellbar).
@@ -52,7 +53,12 @@ Keys werden lokal mit Windows-Verschlüsselung (`safeStorage`) gespeichert und n
 
 ## ⚠️ Sicherheit
 
-GPTProp führt Befehle **standardmäßig ohne Rückfrage** aus – die KI hat volle Benutzerrechte auf dem PC. Wer vorher gefragt werden möchte: Einstellungen → **„Aktionen bestätigen“** einschalten. Gelöschte Dateien landen im Papierkorb.
+Die KI arbeitet mit deinen Benutzerrechten. Deshalb ist standardmäßig eingeschaltet (in den Einstellungen abschaltbar):
+
+- **Rückfrage bei riskanten Aktionen:** Löschen, Überschreiben, Deinstallieren und Systemänderungen. Öffnen und Herunterfahren gehen ohne Frage.
+- **Nachrichten vorher ansehen:** Bei Discord, WhatsApp, Mail usw. siehst du den Text und klickst auf „Senden“.
+
+Immer aktiv ist die **Spam-Sperre** (höchstens 3 Nachrichten pro Minute). Gelöschte Dateien landen im Papierkorb.
 
 ## 🛠️ Selbst bauen
 

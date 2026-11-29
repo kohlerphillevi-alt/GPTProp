@@ -431,6 +431,8 @@ body.side-open .side{border-right-color:var(--line)}
     </section>
     <section class="sec">
       <h4>PC-Zugriff &amp; Allgemein</h4>
+      <div class="toggle"><span class="t"><b>Bei riskanten Aktionen nachfragen</b><span>Nur beim Löschen, Überschreiben, Deinstallieren und bei Systemänderungen. Öffnen und Herunterfahren gehen weiter ohne Frage.</span></span><span class="switch"><input type="checkbox" id="riskyToggle"><i></i></span></div>
+      <div class="toggle"><span class="t"><b>Nachrichten vor dem Senden zeigen</b><span>Bei Discord, WhatsApp, Mail usw. siehst du den Text und klickst auf „Senden“. Die Spam-Sperre (max. 3 pro Minute) bleibt immer an.</span></span><span class="switch"><input type="checkbox" id="msgToggle"><i></i></span></div>
       <div class="toggle"><span class="t"><b>Aktionen bestätigen</b><span>Aus = GPTProp führt alles sofort aus. An = vor PowerShell-Befehlen, dem Schreiben und Löschen von Dateien nachfragen.</span></span><span class="switch"><input type="checkbox" id="confirmToggle"><i></i></span></div>
       <div class="toggle"><span class="t"><b>In Discord &amp; Browsern tippen</b><span>Diese Apps brauchen kurz den Fokus: GPTProp wartet, bis du nichts tippst, wechselt für etwa eine Sekunde ins Fenster und zurück. Deine Maus bleibt unberührt.</span></span><span class="switch"><input type="checkbox" id="focusTypingToggle"><i></i></span></div>
       <div class="toggle"><span class="t"><b>Maus &amp; Tastatur kurz mitbenutzen</b><span>Aus = GPTProp arbeitet nur im Hintergrund, du kannst normal weitermachen. An = hilft bei Apps, die das nicht unterstützen; GPTProp wartet, bis du nichts tust, und stellt Maus und Fenster danach zurück.</span></span><span class="switch"><input type="checkbox" id="takeoverToggle"><i></i></span></div>
@@ -535,8 +537,8 @@ function findList(name){const k=listKey(name);if(!k)return undefined;return Obje
 
 const APPS=[
  {n:'Spotify',k:['spotify'],proto:'spotify:',web:'https://open.spotify.com'},
- {n:'Browser',k:['browser','chrome','firefox','edge'],web:'https://www.google.com'},
- {n:'VS Code',k:['vs code','vscode','code','editor'],proto:'vscode:',web:'https://vscode.dev'},
+ {n:'Browser',k:['browser'],web:'https://www.google.com'},
+ {n:'VS Code',k:['vs code','vscode','code'],proto:'vscode:',web:'https://vscode.dev'},
  {n:'YouTube',k:['youtube'],web:'https://www.youtube.com'},
  {n:'E-Mail (Gmail)',k:['mail','gmail','e-mail','email'],web:'https://mail.google.com'},
  {n:'Kalender',k:['kalender'],web:'https://calendar.google.com'},
@@ -670,9 +672,10 @@ const DECLS=[
  {name:'reminder_list',description:'Zeigt alle offenen Erinnerungen.'},
  {name:'reminder_clear',description:'Löscht alle offenen Erinnerungen.'},
  {name:'app_launch',description:'Startet ein installiertes Programm über das Startmenü per Name (z. B. "NoRisk Launcher", "Discord", "Steam", "Rechner"). Bevorzugter Weg, um Programme zu öffnen.',parameters:{type:'OBJECT',properties:{name:P('STRING','Name der App wie im Startmenü')},required:['name']}},
+ {name:'discord_message',description:'Sendet EINE Discord-Nachricht an eine Person (oder #Kanal): öffnet den Chat selbst über die Schnellsuche, prüft den Namen und sendet erst dann. Immer dafür nutzen, wenn jemandem auf Discord geschrieben oder geantwortet werden soll.',parameters:{type:'OBJECT',properties:{to:P('STRING','Genauer Discord-Anzeigename der Person (z. B. "Max") oder "#kanalname"'),text:P('STRING','Die Nachricht')},required:['to','text']}},
  {name:'ui_windows',description:'Listet alle offenen Fenster (Titel und Prozess).'},
  {name:'ui_snapshot',description:'Liest die Bedienelemente eines Fensters (Knöpfe, Felder, Texte, Links) als Liste "Typ: Name". Nutze das, um zu sehen, was man in einer App anklicken kann. Wartet bis wait_seconds, falls das Fenster noch lädt.',parameters:{type:'OBJECT',properties:{window:P('STRING','Fenstertitel, App- oder Prozessname (Teilname reicht, z. B. "NoRisk")'),filter:P('STRING','Optional: nur Elemente, deren Name diesen Text enthält'),wait_seconds:P('NUMBER','Max. Wartezeit auf das Fenster (Standard 10)')},required:['window']}},
- {name:'ui_click',description:'Klickt in einer App auf ein Element per Name (Knopf, Link, Tab, Listeneintrag …). Wartet automatisch bis wait_seconds, bis das Element erscheint – ideal direkt nach app_launch.',parameters:{type:'OBJECT',properties:{window:P('STRING','Fenster/App (Teilname reicht)'),name:P('STRING','Name/Beschriftung des Elements (Teilname reicht)'),type:P('STRING','Optional: Button, Hyperlink, TabItem, ListItem, MenuItem, CheckBox, Edit …'),index:P('INTEGER','Bei mehreren Treffern: 0 = bester, 1 = zweiter …'),double:P('BOOLEAN','Doppelklick'),right:P('BOOLEAN','Rechtsklick'),mouse:P('BOOLEAN','Echten Mausklick erzwingen'),wait_seconds:P('NUMBER','Max. Wartezeit auf das Element (Standard 15, bis 60)')},required:['window','name']}},
+ {name:'ui_click',description:'Klickt in einer App auf ein Element per Name (Knopf, Link, Tab, Listeneintrag …). Wartet automatisch bis wait_seconds, bis das Element erscheint – ideal direkt nach app_launch.',parameters:{type:'OBJECT',properties:{window:P('STRING','Fenster/App (Teilname reicht)'),name:P('STRING','Name/Beschriftung des Elements (Teilname reicht)'),type:P('STRING','Optional: Button, Hyperlink, TabItem, ListItem, MenuItem, CheckBox, Edit …'),index:P('INTEGER','Bei mehreren Treffern: 0 = bester, 1 = zweiter …'),double:P('BOOLEAN','Doppelklick'),right:P('BOOLEAN','Rechtsklick'),mouse:P('BOOLEAN','Echten Mausklick erzwingen'),wait_seconds:P('NUMBER','Max. Wartezeit auf das Element (Standard 8, bis 60)')},required:['window','name']}},
  {name:'ui_type',description:'Tippt Text in eine App – optional in ein bestimmtes Feld (per Name) und mit Enter danach.',parameters:{type:'OBJECT',properties:{text:P('STRING','Text'),window:P('STRING','Fenster/App'),field:P('STRING','Optional: Name/Platzhalter des Eingabefelds'),press_enter:P('BOOLEAN','Danach Enter drücken'),append:P('BOOLEAN','Anhängen statt ersetzen')},required:['text']}},
  {name:'ui_keys',description:'Sendet Tastendrücke an eine App (SendKeys-Syntax): {ENTER}, {TAB}, {ESC}, {F5}, ^c = Strg+C, %{F4} = Alt+F4, +{TAB} = Shift+Tab.',parameters:{type:'OBJECT',properties:{keys:P('STRING','Tasten in SendKeys-Syntax'),window:P('STRING','Optional: Fenster, das vorher in den Vordergrund geholt wird')},required:['keys']}},
  {name:'ui_click_at',description:'Klickt an Bildschirmkoordinaten (nur wenn ein Element keinen Namen hat, Koordinaten aus ui_snapshot "@x,y").',parameters:{type:'OBJECT',properties:{x:P('INTEGER','X'),y:P('INTEGER','Y'),window:P('STRING','Optional: Fenster vorher nach vorn holen'),double:P('BOOLEAN','Doppelklick'),right:P('BOOLEAN','Rechtsklick')},required:['x','y']}},
@@ -680,23 +683,32 @@ const DECLS=[
  {name:'spotify_control',description:'Steuert Spotify: status (was läuft gerade), play, pause, toggle, next, previous, volume_up, volume_down, mute.',parameters:{type:'OBJECT',properties:{action:{type:'STRING',enum:['status','play','pause','toggle','next','previous','volume_up','volume_down','mute'],description:'Aktion'},steps:P('INTEGER','Lautstärke-Schritte à 2 % (Standard 5)')},required:['action']}}
 ];
 const NEEDS_CONFIRM={run_command:1,write_file:1,delete_item:1};
-const LABELS={run_command:'PowerShell',read_file:'Datei lesen',write_file:'Datei schreiben',list_directory:'Ordner ansehen',open_item:'Öffnen',delete_item:'In Papierkorb',system_info:'Systeminfo',clipboard_read:'Zwischenablage lesen',clipboard_write:'In Zwischenablage',list_add:'Liste',list_remove:'Liste',list_show:'Listen',reminder_add:'Erinnerung',reminder_list:'Erinnerungen',reminder_clear:'Erinnerungen löschen',spotify_play:'Spotify',spotify_control:'Spotify',app_launch:'App starten',ui_windows:'Fenster',ui_snapshot:'App ansehen',ui_click:'Klicken',ui_type:'Tippen',ui_keys:'Tasten',ui_click_at:'Klicken'};
+const LABELS={run_command:'PowerShell',read_file:'Datei lesen',write_file:'Datei schreiben',list_directory:'Ordner ansehen',open_item:'Öffnen',delete_item:'In Papierkorb',system_info:'Systeminfo',clipboard_read:'Zwischenablage lesen',clipboard_write:'In Zwischenablage',list_add:'Liste',list_remove:'Liste',list_show:'Listen',reminder_add:'Erinnerung',reminder_list:'Erinnerungen',reminder_clear:'Erinnerungen löschen',spotify_play:'Spotify',spotify_control:'Spotify',app_launch:'App starten',ui_windows:'Fenster',ui_snapshot:'App ansehen',ui_click:'Klicken',ui_type:'Tippen',ui_keys:'Tasten',ui_click_at:'Klicken',discord_message:'Discord-Nachricht'};
 
 function localIso(d=new Date()){const p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;}
 function systemPrompt(){
   const e=S.env||{};
   return `Du bist GPTProp, ein hilfsbereiter, kompetenter Desktop-Assistent auf dem Windows-PC von ${e.user||'dem Nutzer'}. Antworte immer auf Deutsch, freundlich, klar und knapp. Nutze einfaches Markdown (fett, Listen, Codeblöcke).
 Du hast über Werkzeuge vollen Zugriff auf den PC: PowerShell ausführen, Dateien lesen/schreiben/auflisten/in den Papierkorb verschieben, Dateien/Ordner/Webseiten/Apps öffnen, Zwischenablage, Systeminfos sowie die Listen und Erinnerungen von GPTProp.
+Befehle verstehen:
+- Der Nutzer schreibt oder spricht locker: Umgangssprache, Dialekt, Tippfehler, fehlende Satzzeichen, bei Sprache auch falsch erkannte Wörter ("diskort" = Discord, "no risk" = NoRisk). Nimm die naheliegendste Bedeutung und handle, statt nachzufragen.
+- Bezüge wie "das", "nochmal", "da", "ihm", "und jetzt …" beziehen sich auf den bisherigen Chat.
+- Mehrere Aufträge in einem Satz ("öffne X und dann …") alle der Reihe nach erledigen, keinen auslassen.
+- Tu genau das Verlangte, nicht mehr. Eine Frage ("wie mache ich …?") beantwortest du, ohne am PC etwas zu verändern.
+- Unbekannte App oder unklares Fenster: erst ui_windows ansehen, dann handeln.
+- Nachfragen nur, wenn sonst etwas Falsches passieren könnte (welcher Empfänger, welche Datei, was löschen).
 Regeln:
 - Handle selbstständig mit Werkzeugen, statt dem Nutzer Befehle zum Abtippen zu geben. Mehrere Schritte nacheinander sind erlaubt.
 - Sei schnell: so wenige Werkzeug-Schritte wie möglich, kurze Antworten, keine unnötigen Rückfragen.
 - Programme starten: app_launch mit dem Namen aus dem Startmenü (z. B. "NoRisk Launcher"). Alternativ open_item mit App-Protokoll (spotify:, discord:, steam:, ms-settings:). Webseiten: open_item mit der URL.
-- In Apps etwas tun (z. B. "starte Minecraft im NoRisk Launcher"): 1) app_launch, 2) direkt ui_click mit dem naheliegenden Knopfnamen (z. B. "Spielen", "Play", "Starten") – ui_click wartet selbst, bis die App geladen ist. 3) Klappt das nicht, ui_snapshot ansehen und den passenden Knopf wählen. Felder: ui_type (immer mit window), Tasten: ui_keys. Die Steuerung läuft im Hintergrund, ohne Maus und Tastatur des Nutzers; nur in Discord/Browsern holt ui_type kurz den Fokus. Zum Schreiben einer Discord-Nachricht: richtigen Chat anklicken, dann ui_type mit window "Discord" und press_enter. Nur wenn das Ergebnis sent=true meldet, wurde sie gesendet – sende dann nicht noch einmal. Nur wenn ein Ergebnis "nicht bestätigt" meldet, prüfe einmal mit ui_snapshot (mit filter, das ist schneller). Behaupte nie Erfolg, wenn es nicht gewirkt hat – sag dann, dass diese App den Schalter "Maus & Tastatur kurz mitbenutzen" braucht.
+- In Apps etwas tun (z. B. "starte Minecraft im NoRisk Launcher"): 1) app_launch, 2) direkt ui_click mit dem naheliegenden Knopfnamen (z. B. "Spielen", "Play", "Starten") – ui_click wartet selbst, bis die App geladen ist. 3) Klappt das nicht, ui_snapshot ansehen und den passenden Knopf wählen. Felder: ui_type (immer mit window), Tasten: ui_keys. Die Steuerung läuft im Hintergrund, ohne Maus und Tastatur des Nutzers; nur in Discord/Browsern holt ui_type kurz den Fokus. Discord-Nachrichten und -Antworten: immer discord_message (nicht ui_keys ^k oder selbst klicken); meldet es einen anderen offenen Chat, sende nur, wenn sicher dieselbe Person gemeint ist, sonst frag nach. Zum Lesen eines Chats: ui_snapshot mit window "Discord". Nur wenn das Ergebnis sent=true meldet, wurde sie gesendet – sende dann nicht noch einmal. Nur wenn ein Ergebnis "nicht bestätigt" meldet, prüfe einmal mit ui_snapshot (mit filter, das ist schneller). Behaupte nie Erfolg, wenn es nicht gewirkt hat – sag dann, dass diese App den Schalter "Maus & Tastatur kurz mitbenutzen" braucht.
 - Keine interaktiven Befehle (Read-Host, pause, Editor-Prompts). Lange Ausgaben begrenzen (Select-Object -First, Format-Table -AutoSize | Out-String -Width 200).
 - Frag NICHT nach Erlaubnis und bitte nicht um Bestätigung: Was der Nutzer verlangt, führst du sofort aus – auch Öffnen, Schließen, Herunterfahren, Neustarten, Abmelden, Installieren oder Löschen. Sag danach kurz, was du getan hast.
 - Herunterfahren: run_command "shutdown /s /t 5", Neustart: "shutdown /r /t 5", Abmelden: "shutdown /l", Energiesparen: "rundll32.exe powrprof.dll,SetSuspendState 0,1,0". Abbrechen: "shutdown /a".
 - Schreib NUR die Antwort an den Nutzer – niemals deine Überlegungen, Analysen, Pläne oder Zitate aus diesen Anweisungen (kein "The user is asking…", kein "According to…"). Immer auf Deutsch.
 - Führe nur Befehle aus, die wirklich etwas für die Aufgabe tun – niemals Platzhalter wie "echo …", um so zu tun als ob. Wenn du etwas nicht kannst (z. B. GPTProp selbst umprogrammieren oder neue Funktionen einbauen), sag das ehrlich in einem Satz.
+- Rückfragen vor riskanten Aktionen und vor dem Senden von Nachrichten stellt die App selbst: Ruf einfach das Werkzeug auf. Meldet es "abgelehnt" oder "Spam-Schutz"/"Blockiert", versuche es nicht erneut und auch nicht auf anderem Weg.
+- Verschicke niemals massenhaft oder wiederholt Nachrichten.
 - Nur wenn eine Anfrage wirklich unklar ist (z. B. welche Datei gemeint ist), kurz nachfragen. Lösche bevorzugt mit delete_item (Papierkorb).
 - Schlägt etwas fehl, analysiere den Fehler und versuche einen anderen Weg. Erfinde keine Ergebnisse.
 - Musik: Für Songs/Alben/Künstler/Playlists immer spotify_play nutzen (nicht open_item). Pause, weiter, lauter usw.: spotify_control.
@@ -734,6 +746,7 @@ function toolSummary(name,a){
   if(name==='list_add')return esc(`${(a.items||[]).join?.(', ')||''} → ${a.list||''}`);
   if(name==='reminder_add')return esc(a.task||'');
   if(name==='app_launch')return esc(a.name||'');
+  if(name==='discord_message')return esc(`an ${a.to||'?'}: ${String(a.text||'').slice(0,50)}`);
   if(name==='ui_snapshot')return esc(a.window||'');
   if(name==='ui_click')return esc(`„${a.name||''}“ in ${a.window||''}`);
   if(name==='ui_type')return esc(String(a.text||'').slice(0,60));
@@ -762,13 +775,15 @@ function toolDone(d,res){
   d.append(k,p);
 }
 
-function askConfirm(name,a){
+function askConfirm(name,a,custom){
   return new Promise(resolve=>{
     const titles={run_command:'GPTProp möchte einen PowerShell-Befehl ausführen',write_file:'GPTProp möchte eine Datei schreiben',delete_item:'GPTProp möchte etwas in den Papierkorb verschieben'};
     const c=document.createElement('div');c.className='confirm';
-    c.innerHTML=`<h5>⚠️ ${titles[name]}</h5><pre></pre><div class="row"><button class="btn warn" data-a="yes">Ausführen</button><button class="btn" data-a="no">Ablehnen</button><button class="btn ghost" data-a="always">Für diese Sitzung immer erlauben</button></div>`;
+    c.innerHTML=`<h5>⚠️ ${esc(custom?custom.title:titles[name])}</h5><pre></pre><div class="row"><button class="btn warn" data-a="yes">${esc(custom?custom.yes:'Ausführen')}</button><button class="btn" data-a="no">${custom?'Abbrechen':'Ablehnen'}</button>${custom?'':'<button class="btn ghost" data-a="always">Für diese Sitzung immer erlauben</button>'}</div>`;
     let body=name==='run_command'?String(a.command||''):name==='write_file'?`${a.path}${a.append?' (anhängen)':''}\n\n${String(a.content||'').slice(0,3000)}`:String(a.path||'');
+    if(custom)body=String(custom.body||'').slice(0,3000);
     c.querySelector('pre').textContent=body;
+    if(voiceTurn)speak('Bitte bestätige das im Fenster.',true);
     const finish=v=>{c.classList.add('done');c.querySelectorAll('button').forEach(b=>b.disabled=true);c.querySelector('.row').insertAdjacentHTML('beforeend',`<span style="font-size:13px;color:var(--muted);align-self:center">${v?'✓ erlaubt':'✕ abgelehnt'}</span>`);resolve(v);};
     c.addEventListener('click',e=>{const b=e.target.closest('button[data-a]');if(!b||b.disabled)return;
       if(b.dataset.a==='always'){sessionAllow=true;finish(true);}else finish(b.dataset.a==='yes');});
@@ -780,8 +795,11 @@ let pendingConfirm=null;
 
 async function execTool(name,a,myRun){
   a=a&&typeof a==='object'?a:{};
-  if(NEEDS_CONFIRM[name]&&S.confirmActions&&!sessionAllow){
-    const ok=await askConfirm(name,a);
+  let chk=null;try{chk=await api.toolCheck(name,a);}catch(e){chk={block:'Sicherheitsprüfung nicht möglich.'};}
+  if(chk&&chk.block){const d=toolView(name,a);const r={declined:true,error:chk.block};toolDone(d,r);return r;}
+  const custom=chk&&chk.confirm||null;
+  if(custom||(NEEDS_CONFIRM[name]&&S.confirmActions&&!sessionAllow)){
+    const ok=await askConfirm(name,a,custom);
     if(myRun!==runId)return{declined:true,error:'Abgebrochen.'};
     if(!ok){const d=toolView(name,a);const r={declined:true,error:'Der Nutzer hat diese Aktion abgelehnt.'};toolDone(d,r);return r;}
   }
@@ -851,7 +869,7 @@ async function runAgent(text,images){
   try{
     for(let step=0;step<20;step++){
       showTyping();
-      const res=await api.generate({systemInstruction:{parts:[{text:systemPrompt()+(voiceTurn?'\nDieser Befehl kam per Sprache und deine Antwort wird vorgelesen: Antworte in höchstens 1–2 kurzen, natürlich gesprochenen Sätzen, ohne Listen, Markdown oder Links.':'')}]},contents:convo,tools:[{functionDeclarations:DECLS}]});
+      const res=await api.generate({systemInstruction:{parts:[{text:systemPrompt()+(voiceTurn?'\nDieser Befehl kam per Sprache und deine Antwort wird vorgelesen: Antworte in höchstens 1–2 kurzen, natürlich gesprochenen Sätzen, ohne Listen, Markdown oder Links.':'')}]},contents:convo,tools:[{functionDeclarations:DECLS}],generationConfig:{temperature:0.4}});
       if(myRun!==runId)return; // gestoppt: stopRun hat den Verlauf schon bereinigt
       hideTyping();
       if(!res||!res.ok){
@@ -957,21 +975,53 @@ function handleUserMessage(fromVoice){
     runAgent(text,imgs);return;
   }
   addMessage(esc(text),'user');userInput.value='';autosize();
-  if(musicFastPath(text))return;
-  // Blitz-Weg: "Öffne Spotify" & Co. sofort lokal erledigen, ohne auf die KI zu warten
-  const m=text.match(/^(?:öffne|starte|open)\s+(.{2,30}?)[.!]?$/i);
-  if(S.hasKey&&m&&APPS.some(a=>a.k.some(k=>m[1].toLowerCase()===k||m[1].toLowerCase()===a.n.toLowerCase()))){openApp(text);return;}
-  // "Öffne NoRisk Launcher": einfache App-Starts direkt über das Startmenü (ohne KI-Wartezeit)
-  if(m&&!/\s(im|in|und|mit|auf|dann|bei|von)\s/i.test(' '+m[1]+' ')&&m[1].split(/\s+/).length<=4){quickLaunch(text,m[1]);return;}
+  const cmd=normalizeCommand(text);
+  if(musicFastPath(cmd,text))return;
+  // Blitz-Weg: einfache App-Starts ("mach mal Discord auf") ohne Wartezeit auf die KI
+  const name=launchTarget(cmd);
+  if(name){
+    const entry=appEntry(name);
+    // Reine Web-Ziele (YouTube, Gmail …) direkt im Browser öffnen
+    if(entry&&!entry.proto&&entry.n!=='Browser'){openApp(name);remember(text,`${entry.n} wurde geöffnet.`);return;}
+    quickLaunch(text,name);return;
+  }
   if(S.hasKey)runAgent(text);else offlineLogic(text);
+}
+// Höflichkeit und Füllwörter am Anfang entfernen, "X öffnen" / "mach X auf" vereinheitlichen
+function normalizeCommand(text){
+  let t=String(text||'').trim().replace(/[.!?]+$/,'').replace(/\s+/g,' ');
+  t=t.replace(/^(?:hey |hi |ok |okay )?(?:prop|probe|gptprop)[,:]? +/i,'');
+  t=t.replace(/^(?:bitte +)?(?:kannst|kanst|könntest|würdest|willst) du (?:mir +)?(?:bitte +)?(?:mal +)?/i,'').replace(/^bitte +/i,'');
+  t=t.replace(/ +bitte$/i,'');
+  let m=t.match(/^mach(?:e)? +(?:(?:mir|mal|bitte|doch|kurz) +)*(.+?) +auf$/i)||t.match(/^(.+?) +(?:öffnen|starten|aufmachen)$/i);
+  // Fragen ("wie kann ich X öffnen") sind keine Befehle
+  if(m&&!/^(?:wie|warum|wieso|was|wo|wann|welche[rs]?|kann|soll|muss|ich) /i.test(m[1]))t='öffne '+m[1];
+  return t.replace(/^(öffne|starte|open|spiele?|play|mache?)(?: +(?:mir|mal|bitte|doch|kurz|eben|schnell))+ +/i,'$1 ');
+}
+// App-Name, wenn es wirklich nur ums Öffnen eines Programms geht – sonst ''
+function launchTarget(cmd){
+  const m=String(cmd).match(/^(?:öffne|starte|open) +(.{2,40})$/i);
+  if(!m)return '';
+  const n=m[1].replace(/^(?:den|die|das|der|mein|meine|meinen|die app|das programm|app|programm) +/i,'').trim();
+  if(n.length<2||n.split(' ').length>4||/[,\\/:]|\.[a-z]{2,4}\b/i.test(n))return '';
+  if(/(^| )(im|in|und|oder|mit|auf|dann|bei|von|für|zu|neu|nicht|pc|computer|datei|ordner|seite|webseite|website|tab|chat|server|video|lied|song|musik|timer|erinnerung|liste)( |$)/i.test(n))return '';
+  return n;
+}
+function appEntry(name){const l=String(name).toLowerCase();return APPS.find(a=>a.n.toLowerCase()===l||a.k.includes(l));}
+// Lokal erledigte Befehle merkt sich auch die KI ("und jetzt klick auf Spielen")
+function remember(user,done){
+  if(busy)return; // läuft gerade eine KI-Anfrage, nicht dazwischenschreiben
+  convo.push({role:'user',parts:[{text:user}]},{role:'model',parts:[{text:done}]});
+  trimHistory();scheduleSave();
 }
 async function quickLaunch(text,name){
   currentStart=convo.length;setBusy(true);
   const d=toolView('app_launch',{name});
   let r;try{r=await api.tool('app_launch',{name});}catch(e){r={error:String(e&&e.message||e)};}
   toolDone(d,r||{});setBusy(false);
-  if(r&&r.ok){reply(`🚀 <strong>${esc(r.launched)}</strong> wird gestartet.`);return;}
-  // Nicht im Startmenü gefunden: KI (mit Key) oder Offline-Logik versuchen
+  if(r&&r.ok){reply(`🚀 <strong>${esc(r.launched)}</strong> wird gestartet.`);remember(text,`Ich habe ${r.launched} gestartet.`);return;}
+  // Nicht im Startmenü gefunden: Web-Version, sonst KI (mit Key) oder Offline-Logik
+  if(appEntry(name)){openApp(name);remember(text,`${appEntry(name).n} wurde geöffnet.`);return;}
   if(S.hasKey)runAgent(text);else offlineLogic(text);
 }
 
@@ -1042,8 +1092,8 @@ chatMessages.addEventListener('click',e=>{const i=e.target.closest('.msg.user .i
 $('lightbox').onclick=()=>$('lightbox').classList.remove('on');
 
 /* Musik-Befehle sofort lokal ausführen (ohne KI-Wartezeit) */
-function musicFastPath(text){
-  const raw=text.trim().replace(/[.!?]+$/,''),l=raw.toLowerCase();
+function musicFastPath(text,original){
+  const raw=text.trim().replace(/[.!?]+$/,''),l=raw.toLowerCase().replace(/^mach(?:e)? +(?:die +)?(?:musik +)?(lauter|leiser)$/,'$1');
   let act=null,q=null;
   if(/^(pause|pausiere|pausier|stopp?|stop)(\s+(die\s+)?(musik|spotify|lied|song))?$/.test(l)||/^(musik|spotify)\s+(pausieren|stoppen|aus)$/.test(l))act='pause';
   else if(/^(nächstes|nächster|naechstes|skip|next)(\s+(lied|song|titel|track))?$/.test(l)||/^(lied|song)\s+überspringen$/.test(l))act='next';
@@ -1058,7 +1108,7 @@ function musicFastPath(text){
     if(mm&&(mm[2]||!S.hasKey))q=mm[1].replace(/\s+von\s+/i,' ').trim();
   }
   if(!act&&!q)return false;
-  runMusic(act,q);
+  runMusic(act,q).then(()=>remember(original||text,q?`Musik "${q}" an Spotify geschickt.`:`Spotify-Aktion "${act}" ausgeführt.`));
   return true;
 }
 async function runMusic(act,q){
@@ -1210,6 +1260,7 @@ async function refreshSettings(){
   S=await api.getSettings();
   $('keyInput').placeholder=S.hasKey?`Gespeichert (${S.keyMasked}) – zum Ersetzen neu einfügen`:'AIza…';
   $('takeoverToggle').checked=!!S.takeover;
+  $('riskyToggle').checked=S.confirmRisky!==false;$('msgToggle').checked=S.confirmMessages!==false;
   $('focusTypingToggle').checked=S.focusTyping!==false;
   $('confirmToggle').checked=!!S.confirmActions;$('autostartToggle').checked=!!S.autostart;
   $('voiceToggle').checked=!!S.voice;$('voiceSpeakToggle').checked=S.voiceSpeak!==false;$('voiceSens').value=S.voiceSensitivity||'normal';
@@ -1262,6 +1313,8 @@ $('modelSelect').onchange=async e=>{S=await api.setSettings({model:e.target.valu
 $('reloadModelsBtn').onclick=()=>{if(!S.hasKey){setStatus('modelStatus','err','Bitte zuerst einen Key speichern.');return;}loadModels(true);};
 $('confirmToggle').onchange=async e=>{S=await api.setSettings({confirmActions:e.target.checked});if(e.target.checked)sessionAllow=false;};
 $('focusTypingToggle').onchange=async e=>{S=await api.setSettings({focusTyping:e.target.checked});};
+$('riskyToggle').onchange=async e=>{S=await api.setSettings({confirmRisky:e.target.checked});};
+$('msgToggle').onchange=async e=>{S=await api.setSettings({confirmMessages:e.target.checked});};
 $('takeoverToggle').onchange=async e=>{S=await api.setSettings({takeover:e.target.checked});};
 $('autostartToggle').onchange=async e=>{S=await api.setSettings({autostart:e.target.checked});};
 $('voiceToggle').onchange=async e=>{S=await api.setSettings({voice:e.target.checked});voiceSettingsChanged();};
